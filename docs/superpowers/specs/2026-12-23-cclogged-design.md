@@ -109,10 +109,13 @@ Requests carry a `User-Agent` of their own: filters such as Cloudflare's refuse 
 
 **Upload**
 
-- After `Stop`, `SubagentStop` and `SessionEnd`, and when an agent runs `cclogged`. Never from the status line
+- With every hook and when an agent runs `cclogged`. Never from the status line
+- `PostToolUse` logs and sends a running turn at most every 5 minutes. `PreToolUse` does so at once; it is meant for `archive_session`, after which a cloud session never reaches `Stop`
+- `SessionStart` sends what a shutdown left: `SessionEnd` still logs there, but has no network
 - Sends the account's log lines after a saved position (day file and byte offset), without `project` and `branch`. The local log keeps both
 - 2 s timeout, one batch per hook. Unsent lines go next time, so the first runs also upload the history since 21 December
 - After a failure, no attempt for 5 minutes, so an outage doesn't cost 2 s per turn
+- No answer, 502, 503 and 504 were brief in cloud sessions: one retry after 2 s unless the previous attempt failed too, then a pause of 30 s
 - Rejected lines are skipped, not retried
 - Two hooks at once may send the same lines; the hash takes care of it
 

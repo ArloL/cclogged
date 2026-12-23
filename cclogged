@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Claude Code usage log and budget verdict.
 
-  cclogged hook       Stop/SubagentStop/SessionEnd/SessionStart hook (JSON on stdin)
+  cclogged hook       SessionStart/PreToolUse/PostToolUse/Stop/SubagentStop/SessionEnd hook (JSON on stdin)
   cclogged pct        status-line JSON on stdin; logs 5h/7d percentage changes
   cclogged [--json] [--session ID]   verdict for agents
 
@@ -15,6 +15,8 @@ Overrides: CLAUDE_USAGE_DIR, CLAUDE_USAGE_NOW, CLAUDE_USAGE_MACHINE. Standard li
 """
 
 import bisect
+import contextlib
+import fcntl
 import glob
 import gzip
 import json
@@ -56,6 +58,12 @@ BATCH_BYTES = 1024 * 1024
 UPLOAD_TIMEOUT = 2
 # No attempt for this long after a failure, so an outage doesn't cost UPLOAD_TIMEOUT per turn
 UPLOAD_PAUSE = 300
+# Seen for a moment in cloud sessions: one retry, then a short pause
+BRIEF_ERRORS = ("no answer", "HTTP 502", "HTTP 503", "HTTP 504")
+RETRY_DELAY = 2
+BRIEF_PAUSE = 30
+# PostToolUse logs a running turn this often
+TURN_HEARTBEAT = 300
 
 
 # --- log files ---
@@ -220,6 +228,22 @@ def offset_file(transcript):
     return os.path.join(offset_dir(), os.path.basename(transcript).rsplit(".jsonl", 1)[0])
 
 
+@contextlib.contextmanager
+def offsets_locked():
+    """Parallel tool calls run hooks at once, which would log the same lines."""
+    os.makedirs(offset_dir(), exist_ok=True)
+    with open(os.path.join(offset_dir(), ".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def logged_recently(transcript):
+    try:
+        return now() - os.path.getmtime(offset_file(transcript)) < TURN_HEARTBEAT
+    except OSError:
+        return False
+
+
 def unread_lines(transcript):
     """(offset, complete lines after it); an unterminated last line is still being written."""
     try:
@@ -236,6 +260,7 @@ def unread_lines(transcript):
 
 
 def log_turns(payload):
+    """False if a running turn was logged too recently to do it again."""
     event = payload.get("hook_event_name")
     agent_type = None
     transcript = payload.get("transcript_path")
@@ -243,18 +268,22 @@ def log_turns(payload):
         transcript = payload["agent_transcript_path"]
         agent_type = payload.get("agent_type") or "subagent"
     if not transcript or not os.path.isfile(transcript):
-        return
-    # A subagent transcript gets no SessionEnd, so its stop is final
-    log_transcript(transcript, agent_type, event in ("SessionEnd", "SubagentStop"))
-    if not agent_type:
-        log_subagents(transcript, event == "SessionEnd")
+        return True
+    with offsets_locked():
+        if event == "PostToolUse" and logged_recently(transcript):
+            return False
+        # A subagent transcript gets no SessionEnd, so its stop is final
+        log_transcript(transcript, agent_type, event in ("SessionEnd", "SubagentStop"))
+        if not agent_type:
+            log_subagents(transcript, event == "SessionEnd", event in ("PreToolUse", "PostToolUse"))
+    return True
 
 
 def subagent_transcripts(transcript):
     return sorted(glob.glob(os.path.join(glob.escape(transcript[:-len(".jsonl")]), "subagents", "agent-*.jsonl")))
 
 
-def log_subagents(transcript, flush):
+def log_subagents(transcript, flush, running):
     """Claude Code fires no SubagentStop for web-fetch agents, so the parent's stop collects what is left."""
     for path in subagent_transcripts(transcript):
         try:
@@ -263,11 +292,11 @@ def log_subagents(transcript, flush):
         except (OSError, ValueError):
             meta = {}
         # A foreground agent has ended when its parent stops; a background one may still be writing
-        log_transcript(path, meta.get("agentType") or "subagent", flush or meta.get("requestShape") == "foreground")
+        ended = flush or not running and meta.get("requestShape") == "foreground"
+        log_transcript(path, meta.get("agentType") or "subagent", ended)
 
 
 def log_transcript(transcript, agent_type, flush):
-    os.makedirs(offset_dir(), exist_ok=True)
     state = offset_file(transcript)
     offset, raw = unread_lines(transcript)
     if not raw:
@@ -283,7 +312,6 @@ def mark_resumed(transcript):
     """A transcript with content but no saved position comes from another machine, which has sent its usage."""
     if not transcript or not os.path.isfile(transcript) or os.path.exists(offset_file(transcript)):
         return
-    os.makedirs(offset_dir(), exist_ok=True)
     for path in [transcript] + subagent_transcripts(transcript):
         if not os.path.exists(offset_file(path)):
             with open(path, "rb") as f:
@@ -302,7 +330,8 @@ def session_start(payload):
                 f.write("export CLAUDE_USAGE_TRANSCRIPT=%s\n" % shlex.quote(payload["transcript_path"]))
     # A compaction in a session's first turn comes before any saved position
     if server_config() and payload.get("source") != "compact":
-        mark_resumed(payload.get("transcript_path"))
+        with offsets_locked():
+            mark_resumed(payload.get("transcript_path"))
     cutoff = day(now() - KEEP_DAYS * DAY)
     d = log_dir()
     if not os.path.isdir(d):
@@ -454,10 +483,15 @@ def upload():
     state = upload_state()
     if "error" in config:
         return failure(dict(state, error=config["error"]))
-    if state.get("error") and now() - state.get("failed", 0) < UPLOAD_PAUSE:
+    pause = BRIEF_PAUSE if state.get("error") in BRIEF_ERRORS else UPLOAD_PAUSE
+    if state.get("error") and now() - state.get("failed", 0) < pause:
         return failure(state)
     lines, day_, offset = unsent(state["day"], state["offset"])
     error = post(config, lines) if lines else None
+    # Not if the last attempt failed too: an outage would cost every turn the retry
+    if error in BRIEF_ERRORS and not state.get("error"):
+        time.sleep(RETRY_DELAY)
+        error = post(config, lines)
     # Another hook may have got further meanwhile
     state = upload_state()
     if error:
@@ -761,12 +795,14 @@ def quietly(fn):
 
 
 def hook(payload):
-    if payload.get("hook_event_name") == "SessionStart":
-        session_start(payload)
-    else:
-        try:
-            log_turns(payload)
-        finally:
+    due = True
+    try:
+        if payload.get("hook_event_name") == "SessionStart":
+            session_start(payload)
+        else:
+            due = log_turns(payload)
+    finally:
+        if due or upload_state().get("error"):
             upload()
 
 
