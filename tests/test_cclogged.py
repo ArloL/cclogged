@@ -513,6 +513,52 @@ class ReportTests(ReportBase):
         self.assertEqual(p.stdout.splitlines()[-1], "verdict: go")
 
 
+class ForecastTests(ReportBase):
+    """Logged next to the verdict, which doesn't use it yet."""
+
+    def past(self, *rates):
+        """Finished 5h windows, oldest first, each with a steady pace in %/h; the current one has 2h left."""
+        for i, rate in enumerate(rates):
+            end = -3 * H - (len(rates) - 1 - i) * 5 * H
+            for n in range(31):
+                self.pct(end - 5 * H + n * 600, n * rate / 6, NOW + end, 20, NOW + 5 * D)
+
+    def now_at(self, before, after):
+        self.pct(-H, before, NOW + 2 * H, 20, NOW + 5 * D)
+        self.pct(0, after, NOW + 2 * H, 20, NOW + 5 * D)
+        self.report()
+        return self.kind("advice")[-1]
+
+    def test_usual_pace_continues(self):
+        self.past(6, 6, 6, 6, 6)
+        a = self.now_at(14, 20)
+        self.assertEqual([a["forecast_h5"], a["over_h5"]], [[32, 32, 32], 0])
+
+    def test_burst_fades_to_the_usual_pace(self):
+        self.past(6, 6, 6, 6, 6)
+        a = self.now_at(10, 40)
+        self.assertEqual([a["projected_h5"], a["forecast_h5"][1]], [100, 72.75])
+
+    def test_verdict_ignores_it(self):
+        self.past(6, 6, 6, 6, 6)
+        a = self.now_at(10, 40)
+        self.assertEqual([a["over_h5"], a["verdict"]], [0, "slow down"])
+
+    def test_range_follows_past_misses(self):
+        self.past(1, 3, 6, 9, 18)
+        low, mid, high = self.now_at(60, 72)["forecast_h5"]
+        self.assertTrue(72 < low < mid < high, (low, mid, high))
+
+    def test_chance_of_passing_the_cap(self):
+        self.past(1, 3, 6, 9, 18)
+        self.assertTrue(0 < self.now_at(60, 72)["over_h5"] < 1)
+
+    def test_needs_five_finished_windows(self):
+        self.past(6, 6, 6, 6)
+        a = self.now_at(14, 20)
+        self.assertEqual(["forecast_h5" in a, "over_h5" in a, a["projected_h5"]], [False, False, 32])
+
+
 class CommandTests(Base):
     def test_runs_as_a_command(self):
         p = subprocess.run([SCRIPT, "--json"], capture_output=True, text=True, env=self.env)

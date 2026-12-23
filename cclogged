@@ -48,6 +48,8 @@ MODEL_WEIGHT = [("opus", 1.0), ("sonnet", 0.6), ("haiku", 0.2)]
 TOKEN_WEIGHT = {"in": 1, "out": 5, "cache_read": 0.1, "cache_w5m": 1.25, "cache_w1h": 2}
 # % per unit until a machine has its own history (a cloud VM never does); measured on a Mac, 2026-12-22
 DEFAULT_K = {"h5": 7e-6, "d7": 8.7e-7}
+# Finished 5h windows the forecast needs. It is only logged, to compare it with the projection behind the verdict
+FORECAST_WINDOWS = 5
 # "unknown" loses to any window that has data
 RANK = {"unknown": -1, "go": 0, "slow down": 1, "wait": 2}
 
@@ -620,6 +622,44 @@ def calibrate(series, turns, t_now):
     return ratios[int(0.2 * (len(ratios) - 1))]
 
 
+def forecast(series, t_now, burn, cap):
+    """([10th, 50th, 90th percentile] of the 5h % at the reset, chance of passing the cap), or None.
+
+    The last hour's burn fades to the usual pace within about an hour. The spread is how far the same
+    forecast was off in finished windows.
+    """
+    past, first = [], 0
+    for i in range(1, series.start + 1):
+        if series.resets[i] != series.resets[first]:
+            if isinstance(series.resets[first], (int, float)) and series.resets[first] <= t_now:
+                past.append((first, i - 1))
+            first = i
+    if len(past) < FORECAST_WINDOWS:
+        return None
+    points = []  # burn, hours left, how much was still to come
+    for first, last in past:
+        t = series.times[first] + 600
+        while t <= series.resets[first] - 600:
+            i = series.at(t)
+            # No recent reading: nobody was working, so nobody would have asked
+            if first <= i <= last and t - series.times[i] < 1800:
+                b = max(series.at(t - HOUR) or 0, first)
+                points.append(((series.values[i] - series.values[b]) * HOUR / (t - series.times[b]),
+                               (series.resets[first] - t) / HOUR, series.values[last] - series.values[i]))
+            t += 600
+    if not points:
+        return None
+    usual = sum(rise for _, _, rise in points) / sum(left for _, left, _ in points)
+
+    def expected(rate, left):
+        return max(usual * left + (rate - usual) * (1 - math.exp(-left)), 0.5)
+
+    misses = sorted(rise / expected(rate, left) for rate, left, rise in points)
+    pct, ahead = series.values[-1], expected(burn, (series.resets[-1] - t_now) / HOUR)
+    ends = [pct + miss * ahead for miss in misses]
+    return [r2(ends[int(q * (len(ends) - 1))]) for q in (0.1, 0.5, 0.9)], r2(sum(e > cap for e in ends) / len(ends))
+
+
 def window(key, rkey, per_s, pcts, turns, t_now, session):
     samples = [dict(p, resets=p.get(rkey)) for p in pcts if isinstance(p.get(key), (int, float))]
     if not samples:
@@ -659,6 +699,7 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
     margin = None
     if key == "h5" and rate is not None and observed(span)[1] < HOUR:
         margin = left / observed(span)[1]
+    ahead = forecast(series, t_now, rate, cap) if key == "h5" and rate is not None else None
     k = calibrate(series, turns, t_now) or DEFAULT_K[key]
     own = siblings = 0
     for tr in turns:
@@ -683,6 +724,7 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
         "machine_per_h": r2(siblings),
         "elsewhere_per_h": r2(max(rate - own - siblings, 0)) if rate is not None else None,
         "projected": r2(projected), "margin": r2(margin), "k": k, "verdict": verdict, "until": until,
+        "forecast": ahead and ahead[0], "over": ahead and ahead[1],
     }.items() if v is not None}
 
 
@@ -731,6 +773,7 @@ def advice(report):
         "self_share": share,
         "machine_h5": h5.get("machine_per_h"), "elsewhere_h5": h5.get("elsewhere_per_h"),
         "machine_d7": d7.get("machine_per_h"), "elsewhere_d7": d7.get("elsewhere_per_h"),
+        "projected_h5": h5.get("projected"), "forecast_h5": h5.get("forecast"), "over_h5": h5.get("over"),
     }.items() if v is not None}
 
 
