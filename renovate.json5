@@ -25,6 +25,16 @@
             ],
             "automerge": true,
         },
+        // Follows netcup's MySQL, not the newest
+        {
+            "matchDatasources": [
+                "docker",
+            ],
+            "matchPackageNames": [
+                "mysql",
+            ],
+            "enabled": false,
+        },
     ],
     "prConcurrentLimit": 10,
     "prHourlyLimit": 5,
