@@ -100,7 +100,7 @@ jobs:
     - run: python3 -m unittest discover -s server/tests
     - name: Make sure build did not change anything
       run: git diff --exit-code
-  # Production runs on MySQL, whose locking SQLite can't stand in for
+  # Production runs on MySQL 8.4, whose locking SQLite can't stand in for
   server-mysql:
     runs-on: ubuntu-latest
     timeout-minutes: 10
