@@ -45,8 +45,8 @@
 
 **Interfaces:**
 - `config.php`, or the file named by `CCLOGGED_CONFIG`, returns `['dsn' => …, 'user' => …, 'password' => …, 'tokens' => [['hash' => <SHA-256, hex>, 'source' => …, 'account' => …], …]]`
-- `accounts(name VARCHAR(64) PRIMARY KEY, version BIGINT NOT NULL)`
-- `records(account VARCHAR(64), version BIGINT, source VARCHAR(64), hash BINARY(32), ts BIGINT, kind VARCHAR(8), line VARBINARY(4096))`, all `NOT NULL`, primary key `(account, version)`, unique `(account, hash)`
+- `cclogged_accounts(name VARCHAR(64) PRIMARY KEY, version BIGINT NOT NULL)`
+- `cclogged_records(account VARCHAR(64), version BIGINT, source VARCHAR(64), hash BINARY(32), ts BIGINT, kind VARCHAR(8), line VARBINARY(4096))`, all `NOT NULL`, primary key `(account, version)`, unique `(account, hash)`
 - `POST records.php` answers `{"added":N,"known":N,"rejected":[…]}`, line numbers counted from 1
 
 - [ ] **Step 1:** Test harness: a temporary SQLite database from `schema.sql`, a config with tokens `a1` and `a2` for account `A` and `b1` for account `B`, `php -d memory_limit=64M -S` on a free port, waiting until it answers.
@@ -110,7 +110,7 @@
 
 ### Task 5: Going live
 
-- [ ] **Step 1 (Arlo):** In Plesk: a subdomain with a certificate, a database with its user, and an FTP user whose home is the subdomain. Run `server/schema.sql` once in phpMyAdmin.
+- [ ] **Step 1 (Arlo):** In Plesk: a subdomain with a certificate, an FTP user whose home is the subdomain and, if Plesk allows a second one, a user of its own for breezy's database. Run `server/schema.sql` once in phpMyAdmin, in that database.
 - [ ] **Step 2 (Arlo):** Put the values, prefixed `cclogged-production-`, into `mise.local.toml` of `drifty-arlol`.
 - [ ] **Step 3:** Make four tokens: each of the two accounts on this Mac, the personal account on the other Mac, and the work cloud environment. The personal cloud environment gets a fifth when it is set up. Token values go only into `server.json` on the Macs and to Arlo for the network secret.
 - [ ] **Step 4:** Add the `production` environment to `cclogged` in `drifty.pkl`, limited to protected branches. Check that only `cclogged` drifts, then `drifty --fix`.
