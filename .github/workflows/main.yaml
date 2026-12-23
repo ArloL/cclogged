@@ -191,6 +191,7 @@ jobs:
       env:
         CCLOGGED_SITE_URL: ${{ secrets.CCLOGGED_SITE_URL }}
         CCLOGGED_FTP_HOST: ${{ secrets.CCLOGGED_FTP_HOST }}
+        CCLOGGED_FTP_DIRECTORY: ${{ secrets.CCLOGGED_FTP_DIRECTORY }}
         CCLOGGED_FTP_USER: ${{ secrets.CCLOGGED_FTP_USER }}
         CCLOGGED_FTP_PASSWORD: ${{ secrets.CCLOGGED_FTP_PASSWORD }}
         CCLOGGED_DATABASE_DSN: ${{ secrets.CCLOGGED_DATABASE_DSN }}
