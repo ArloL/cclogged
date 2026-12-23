@@ -98,8 +98,15 @@ class Site:
                 print(f"retrying {name} after: {problem}", flush=True)
                 time.sleep(2 * attempt)
 
+    def delete(self, name):
+        try:
+            self.ftp.delete(name)
+        except (OSError, EOFError, ftplib.Error) as error:
+            self.close()
+            print(f"could not delete {name}: {describe(error)}", flush=True)
+
     def fetch(self, path, token=None, scheme="https"):
-        """Status and Location. Follows no redirect, as that would hide what is checked."""
+        """Status, Location and body. Follows no redirect, as that would hide what is checked."""
         kind = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         connection = kind(self.url.hostname, timeout=TIMEOUT)
         try:
@@ -108,7 +115,7 @@ class Site:
                 headers["Authorization"] = "Bearer " + token
             connection.request("GET", f"{self.url.path.rstrip('/')}/{path}", headers=headers)
             response = connection.getresponse()
-            return response.status, response.headers["Location"]
+            return response.status, response.headers["Location"], response.read()
         finally:
             connection.close()
 
@@ -143,8 +150,8 @@ def config_php(details, tokens):
 def check(what, fetch, passes):
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            status, location = fetch()
-            if passes(status, location):
+            status, location, body = fetch()
+            if passes(status, location, body):
                 print("checked:", what, flush=True)
                 return
             problem = f"got {status}"
@@ -155,7 +162,19 @@ def check(what, fetch, passes):
     sys.exit(f"check failed: {what}: {problem}")
 
 
+def check_folder(site):
+    """The FTP user and folder may lead to another site, whose files the deploy would overwrite."""
+    name, content = f"deploy-check-{secrets.token_hex(16)}.txt", secrets.token_hex(16).encode()
+    site.upload(name, content)
+    try:
+        check("the folder is the site's", lambda: site.fetch(name),
+              lambda status, _, body: status == 200 and body == content)
+    finally:
+        site.delete(name)
+
+
 def deploy(site, details, tokens):
+    check_folder(site)
     probe = secrets.token_urlsafe(32)
     probe_entry = {"hash": hashlib.sha256(probe.encode()).hexdigest(), "source": "deploy", "account": "deploy-check",
                    "schema": (SERVER / "schema.sql").read_text()}
@@ -163,20 +182,20 @@ def deploy(site, details, tokens):
     # No secret leaves before browsers are kept from it. Apache answers 403 even while the file is missing
     site.upload(".htaccess", (SERVER / ".htaccess").read_bytes())
     for name in ("config.php", "config.php.new"):
-        check(f"{name} gets 403", lambda: site.fetch(name), lambda status, _: status == 403)
+        check(f"{name} gets 403", lambda: site.fetch(name), lambda status, *_: status == 403)
     try:
         site.upload("config.php", config_php(details, tokens + [probe_entry]))
         site.upload("records.php", (SERVER / "records.php").read_bytes())
         check("an unknown token gets 401", lambda: site.fetch("records.php", secrets.token_urlsafe(32)),
-              lambda status, _: status == 401)
+              lambda status, *_: status == 401)
         check("HTTP is redirected to HTTPS", lambda: site.fetch("records.php", scheme="http"),
-              lambda status, location: status in (301, 302, 307, 308) and (location or "").startswith("https://"))
+              lambda status, location, _: status in (301, 302, 307, 308) and (location or "").startswith("https://"))
         check("the tables exist and a known token gets 200", lambda: site.fetch("records.php", probe),
-              lambda status, _: status == 200)
+              lambda status, *_: status == 200)
     finally:
         site.upload("config.php", config_php(details, tokens))
     check("the check's own token gets 401 again", lambda: site.fetch("records.php", probe),
-          lambda status, _: status == 401)
+          lambda status, *_: status == 401)
 
 
 def main():

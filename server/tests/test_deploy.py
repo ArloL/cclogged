@@ -89,15 +89,28 @@ class Site:
 
     def __init__(self, **broken):
         self.uploads = []
+        self.checked = {}
         self.broken = broken
 
     def upload(self, name, data):
-        self.uploads.append((name, data))
+        if name.startswith("deploy-check-"):
+            self.checked[name] = data
+        else:
+            self.uploads.append((name, data))
+
+    def delete(self, name):
+        del self.checked[name]
 
     def tokens(self):
         return php_value([data for name, data in self.uploads if name == "config.php"][-1])["tokens"]
 
     def fetch(self, path, token=None, scheme="https"):
+        if path in self.checked:
+            return self.broken.get("folder", (200, None, self.checked[path]))
+        status, location = self.answer(path, token, scheme)
+        return status, location, b""
+
+    def answer(self, path, token, scheme):
         if scheme == "http":
             return self.broken.get("http", (301, "https://example.org/" + path))
         if path.startswith("config.php"):
@@ -142,6 +155,28 @@ class DeployTests(unittest.TestCase):
                 self.assertNotIn("example.org", str(raised.exception))
                 self.assertEqual(site.tokens(), [entry(1)], "the check's token stays valid")
 
+    def test_touches_nothing_unless_the_folder_is_the_sites(self):
+        for answer in ((404, None, b""), (200, None, b"some start page")):
+            with self.subTest(answer):
+                site = Site(folder=answer)
+                with self.assertRaises(SystemExit) as raised:
+                    self.run_deploy(site)
+                self.assertIn("folder", str(raised.exception))
+                self.assertEqual((site.uploads, site.checked), ([], {}))
+
+    def test_the_test_file_is_gone_afterwards(self):
+        site = Site()
+        self.run_deploy(site)
+        self.assertEqual(site.checked, {})
+
+    def test_a_test_file_that_stays_does_not_fail_the_deploy(self):
+        site = self.deploy.Site("https://example.org", "h", "u", "p", "")
+        site.ftp = mock.Mock()
+        site.ftp.delete.side_effect = EOFError
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            site.delete("deploy-check-x.txt")
+        self.assertIn("could not delete deploy-check-x.txt", out.getvalue())
+
     def test_sends_no_secret_unless_config_php_is_protected(self):
         for status in (200, 404):
             with self.subTest(status):
@@ -153,7 +188,7 @@ class DeployTests(unittest.TestCase):
     def test_checks_that_an_unfinished_config_php_is_protected_too(self):
         site = Site()
         fetch = site.fetch
-        site.fetch = lambda path, *args, **kw: (200, None) if path == "config.php.new" else fetch(path, *args, **kw)
+        site.fetch = lambda path, *args, **kw: (200, None, b"") if path == "config.php.new" else fetch(path, *args, **kw)
         with self.assertRaises(SystemExit):
             self.run_deploy(site)
         self.assertEqual([name for name, _ in site.uploads], [".htaccess"])
