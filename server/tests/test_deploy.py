@@ -100,7 +100,7 @@ class Site:
     def fetch(self, path, token=None, scheme="https"):
         if scheme == "http":
             return self.broken.get("http", (301, "https://example.org/" + path))
-        if path == "config.php":
+        if path.startswith("config.php"):
             return self.broken.get("config", 403), None
         known = [t for t in self.tokens() if t["hash"] == hashlib.sha256((token or "").encode()).hexdigest()]
         return self.broken.get("known" if known else "unknown", 200 if known else 401), None
@@ -131,14 +131,42 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(site.tokens(), [entry(1)])
 
     def test_fails_if_a_check_fails(self):
-        for broken in ({"unknown": 200}, {"unknown": 500}, {"config": 200}, {"config": 404}, {"known": 401},
-                       {"known": 500}, {"http": (200, None)}, {"http": (301, "http://example.org/")}):
+        for broken in ({"unknown": 200}, {"unknown": 500}, {"known": 401}, {"known": 500},
+                       {"http": (200, None)}, {"http": (301, "http://example.org/")}):
             with self.subTest(broken):
                 site = Site(**broken)
                 with self.assertRaises(SystemExit) as raised:
                     self.run_deploy(site)
                 self.assertNotIn("example.org", str(raised.exception))
                 self.assertEqual(site.tokens(), [entry(1)], "the check's token stays valid")
+
+    def test_sends_no_secret_unless_config_php_is_protected(self):
+        for status in (200, 404):
+            with self.subTest(status):
+                site = Site(config=status)
+                with self.assertRaises(SystemExit):
+                    self.run_deploy(site)
+                self.assertEqual([name for name, _ in site.uploads], [".htaccess"])
+
+    def test_checks_that_an_unfinished_config_php_is_protected_too(self):
+        site = Site()
+        fetch = site.fetch
+        site.fetch = lambda path, *args, **kw: (200, None) if path == "config.php.new" else fetch(path, *args, **kw)
+        with self.assertRaises(SystemExit):
+            self.run_deploy(site)
+        self.assertEqual([name for name, _ in site.uploads], [".htaccess"])
+
+    def test_a_file_replaces_the_live_one_only_when_complete(self):
+        site = self.deploy.Site("https://example.org", "h", "u", "p")
+        broken, working = mock.Mock(), mock.Mock()
+        broken.storbinary.side_effect = EOFError
+        connections = [broken, working]
+        site.connect = lambda: setattr(site, "ftp", connections.pop(0))
+        with mock.patch.object(self.deploy.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            site.upload("records.php", b"x")
+        broken.rename.assert_not_called()
+        self.assertEqual(working.mock_calls, [mock.call.storbinary("STOR records.php.new", mock.ANY),
+                                              mock.call.rename("records.php.new", "records.php")])
 
     def test_fails_if_the_check_token_stays_valid(self):
         site = Site()
