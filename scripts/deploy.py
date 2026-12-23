@@ -157,7 +157,8 @@ def check(what, fetch, passes):
 
 def deploy(site, details, tokens):
     probe = secrets.token_urlsafe(32)
-    probe_entry = {"hash": hashlib.sha256(probe.encode()).hexdigest(), "source": "deploy", "account": "deploy-check"}
+    probe_entry = {"hash": hashlib.sha256(probe.encode()).hexdigest(), "source": "deploy", "account": "deploy-check",
+                   "schema": (SERVER / "schema.sql").read_text()}
 
     # No secret leaves before browsers are kept from it. Apache answers 403 even while the file is missing
     site.upload(".htaccess", (SERVER / ".htaccess").read_bytes())
@@ -170,7 +171,8 @@ def deploy(site, details, tokens):
               lambda status, _: status == 401)
         check("HTTP is redirected to HTTPS", lambda: site.fetch("records.php", scheme="http"),
               lambda status, location: status in (301, 302, 307, 308) and (location or "").startswith("https://"))
-        check("a known token gets 200", lambda: site.fetch("records.php", probe), lambda status, _: status == 200)
+        check("the tables exist and a known token gets 200", lambda: site.fetch("records.php", probe),
+              lambda status, _: status == 200)
     finally:
         site.upload("config.php", config_php(details, tokens))
     check("the check's own token gets 401 again", lambda: site.fetch("records.php", probe),

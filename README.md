@@ -65,6 +65,6 @@ python3 -m unittest discover -s tests
 python3 -m unittest discover -s server/tests
 ```
 
-The second needs PHP 8 with SQLite. `server/` collects the records of several machines; pushes to `main` deploy it with `scripts/deploy.py`, and `scripts/new-token` makes a machine's token. Run `server/schema.sql` once in the database; its tables start with `cclogged_`, so it can be one that others use.
+The second needs PHP 8 with SQLite. `server/` collects the records of several machines; pushes to `main` deploy it with `scripts/deploy.py`, and `scripts/new-token` makes a machine's token. The deploy creates missing tables; they start with `cclogged_`, so the database can be one that others use.
 
 Started in [ArloL/dotfiles](https://github.com/ArloL/dotfiles/tree/c3ee76cbe1c996ae6319db9e0dcfbe0eb541751e/config/claude), where the earlier history is.

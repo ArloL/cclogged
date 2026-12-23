@@ -39,6 +39,7 @@ def records(numbers):
 
 class ServerCase(unittest.TestCase):
     workers = None
+    DROP = "DROP TABLE IF EXISTS cclogged_records; DROP TABLE IF EXISTS cclogged_accounts; "
 
     @classmethod
     def setUpClass(cls):
@@ -48,7 +49,8 @@ class ServerCase(unittest.TestCase):
         cls.user = os.environ.get("CCLOGGED_TEST_USER", "")
         cls.password = os.environ.get("CCLOGGED_TEST_PASSWORD", "")
         with open(os.path.join(SERVER, "schema.sql")) as f:
-            cls.sql("DROP TABLE IF EXISTS cclogged_records; DROP TABLE IF EXISTS cclogged_accounts; " + f.read())
+            cls.schema = f.read()
+        cls.sql(cls.DROP + cls.schema)
         cls.config = os.path.join(tmp.name, "config.php")
         cls.write_config(cls.dsn)
 
@@ -87,7 +89,9 @@ class ServerCase(unittest.TestCase):
     def write_config(cls, dsn):
         config = json.dumps({"dsn": dsn, "tokens": [
             {"hash": hashlib.sha256(token.encode()).hexdigest(), "source": source, "account": account}
-            for token, (source, account) in TOKENS.items()]})
+            for token, (source, account) in TOKENS.items()] + [
+            {"hash": hashlib.sha256(b"deploy").hexdigest(), "source": "deploy", "account": "deploy-check",
+             "schema": cls.schema}]})
         with open(cls.config, "w") as f:
             f.write("<?php return ['user' => getenv('CCLOGGED_TEST_USER') ?: null,"
                     " 'password' => getenv('CCLOGGED_TEST_PASSWORD') ?: null]"
@@ -266,6 +270,15 @@ class GetTests(ServerCase):
         for query in ("since=-1", "since=x", "from=x", "since=", "since[]=1", "since=99999999999999999999"):
             with self.subTest(query):
                 self.assertEqual(self.request("GET", "?" + query)[0], 400)
+
+    def test_the_deploys_token_creates_missing_tables(self):
+        self.addCleanup(self.sql, self.DROP + self.schema)
+        self.sql(self.DROP)
+        self.assertEqual(self.request("GET")[0], 500)
+        self.assertEqual(self.get(token="deploy")["cursor"], 0)
+        self.assertEqual(self.post(records([1]))["added"], 1)
+        self.get(token="deploy")
+        self.assertEqual(self.get()["cursor"], 1, "a second deploy keeps the records")
 
     def test_unknown_token(self):
         self.assertEqual(self.request("GET", token="c1")[:2], (401, b""))
