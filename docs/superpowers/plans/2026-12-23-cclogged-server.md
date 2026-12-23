@@ -100,7 +100,7 @@
 ### Task 4: Deploy
 
 **Interfaces:**
-- Secrets of the `production` environment: `CCLOGGED_SITE_URL`, `CCLOGGED_FTP_HOST`, `CCLOGGED_FTP_USER`, `CCLOGGED_FTP_PASSWORD`, `CCLOGGED_DATABASE_DSN`, `CCLOGGED_DATABASE_USER`, `CCLOGGED_DATABASE_PASSWORD`, `CCLOGGED_TOKENS` (JSON list of `{"hash","source","account"}`)
+- Secrets of the `production` environment: `CCLOGGED_SITE_URL`, `CCLOGGED_FTP_HOST`, `CCLOGGED_FTP_USER`, `CCLOGGED_FTP_PASSWORD`, `CCLOGGED_DATABASE_DSN`, `CCLOGGED_DATABASE_USER`, `CCLOGGED_DATABASE_PASSWORD`, `CCLOGGED_TOKENS` (JSON list of `{"hash","source","account"}`), and `CCLOGGED_FTP_DIRECTORY` if the site is not in the FTP user's home
 
 - [ ] **Step 1:** `scripts/new-token SOURCE ACCOUNT` prints the token once and its list entry. Test: the hash matches the token, which is 32 bytes in base64url.
 - [ ] **Step 2:** `scripts/deploy.py`, taking breezy's FTPS class, retries and base64-wrapped `config.php`. Order: `.htaccess`, `config.php`, `records.php`. It refuses to start if a token hash isn't 64 hex digits or appears twice. Test that, and that the generated `config.php` gives back values with quotes and backslashes, by loading it with `php -r`.

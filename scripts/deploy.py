@@ -2,6 +2,7 @@
 """Uploads the server over FTPS and checks the live site.
 
 Takes everything from the CCLOGGED_* variables below, in CI from the production environment.
+CCLOGGED_FTP_DIRECTORY is only needed if the site is not in the FTP user's home.
 This repository's logs are public: output names no host, user or error text that may contain one.
 """
 
@@ -50,9 +51,10 @@ class FTPS(ftplib.FTP_TLS):
 
 
 class Site:
-    def __init__(self, url, host, user, password):
+    def __init__(self, url, host, user, password, directory):
         self.url = urlsplit(url)
         self.login = host, user, password
+        self.directory = directory
         self.ftp = None
 
     def connect(self):
@@ -60,6 +62,8 @@ class Site:
         self.ftp = FTPS(host)
         self.ftp.login(user, password)
         self.ftp.prot_p()
+        if self.directory:
+            self.ftp.cwd(self.directory)
 
     def close(self):
         if self.ftp:
@@ -170,7 +174,7 @@ def main():
     if not url.startswith("https://"):
         sys.exit("CCLOGGED_SITE_URL does not start with https://")
     tokens = parse_tokens(tokens)
-    site = Site(url, host, user, password)
+    site = Site(url, host, user, password, os.environ.get("CCLOGGED_FTP_DIRECTORY", ""))
     try:
         deploy(site, {"dsn": dsn, "user": db_user, "password": db_password}, tokens)
     except Exception as error:

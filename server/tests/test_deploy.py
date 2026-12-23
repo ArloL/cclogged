@@ -157,7 +157,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual([name for name, _ in site.uploads], [".htaccess"])
 
     def test_a_file_replaces_the_live_one_only_when_complete(self):
-        site = self.deploy.Site("https://example.org", "h", "u", "p")
+        site = self.deploy.Site("https://example.org", "h", "u", "p", "")
         broken, working = mock.Mock(), mock.Mock()
         broken.storbinary.side_effect = EOFError
         connections = [broken, working]
@@ -167,6 +167,19 @@ class DeployTests(unittest.TestCase):
         broken.rename.assert_not_called()
         self.assertEqual(working.mock_calls, [mock.call.storbinary("STOR records.php.new", mock.ANY),
                                               mock.call.rename("records.php.new", "records.php")])
+
+    def test_uploads_into_the_directory_if_one_is_set(self):
+        for directory, expected in (("/sub.example.org", [mock.call("/sub.example.org")]), ("", [])):
+            with self.subTest(directory), mock.patch.object(self.deploy, "FTPS") as ftps:
+                self.deploy.Site("https://example.org", "h", "u", "p", directory).connect()
+                self.assertEqual(ftps.return_value.cwd.mock_calls, expected)
+
+    def test_main_passes_the_directory_on(self):
+        env = dict.fromkeys(self.deploy.VARIABLES, "x")
+        env.update(CCLOGGED_SITE_URL="https://example.org", CCLOGGED_TOKENS="[]", CCLOGGED_FTP_DIRECTORY="/sub")
+        with mock.patch.dict(os.environ, env), mock.patch.object(self.deploy, "deploy") as deploy:
+            self.deploy.main()
+        self.assertEqual(deploy.call_args.args[0].directory, "/sub")
 
     def test_fails_if_the_check_token_stays_valid(self):
         site = Site()
