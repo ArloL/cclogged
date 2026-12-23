@@ -169,6 +169,49 @@ jobs:
         gh release create "v${NEW_VERSION}" \
           --title "Release ${NEW_VERSION}" \
           ./target/artifacts/*
+  deploy:
+    needs:
+    - server
+    - server-mysql
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-slim
+    environment: production
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # one deployment at a time, and never cut short
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Deploy
+      env:
+        CCLOGGED_SITE_URL: ${{ secrets.CCLOGGED_SITE_URL }}
+        CCLOGGED_FTP_HOST: ${{ secrets.CCLOGGED_FTP_HOST }}
+        CCLOGGED_FTP_USER: ${{ secrets.CCLOGGED_FTP_USER }}
+        CCLOGGED_FTP_PASSWORD: ${{ secrets.CCLOGGED_FTP_PASSWORD }}
+        CCLOGGED_DATABASE_DSN: ${{ secrets.CCLOGGED_DATABASE_DSN }}
+        CCLOGGED_DATABASE_USER: ${{ secrets.CCLOGGED_DATABASE_USER }}
+        CCLOGGED_DATABASE_PASSWORD: ${{ secrets.CCLOGGED_DATABASE_PASSWORD }}
+        CCLOGGED_TOKENS: ${{ secrets.CCLOGGED_TOKENS }}
+      run: |
+        if [ -z "${CCLOGGED_FTP_PASSWORD}" ]; then
+          echo "::warning::The production environment has no CCLOGGED_FTP_PASSWORD, so the server was not deployed"
+          exit 0
+        fi
+        newest="$(git ls-remote origin refs/heads/main | cut -f 1)"
+        if [ -z "${newest}" ]; then
+          echo "::error::Could not read main's newest commit"
+          exit 1
+        fi
+        if [ "${newest}" != "${GITHUB_SHA}" ]; then
+          echo "::notice::main has a newer commit, whose own run deploys"
+          exit 0
+        fi
+        scripts/deploy.py
   required-status-check:
     name: main.required-status-check
     needs:
