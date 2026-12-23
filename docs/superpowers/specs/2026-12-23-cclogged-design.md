@@ -159,7 +159,7 @@ A session can continue on a machine that has its transcript but not its read pos
 
 ## Order of work
 
-1. The move: `cclogged` with the client as it is today, installed on the Macs and in the cloud
+1. The move: `cclogged` with the client as it is today, installed on the Macs and in the cloud. Done 2026-12-23, except a session in a newly built cloud environment
 2. The check of a reclaimed session
 3. Server with tests, deployed
 4. Client upload, on the Macs first
