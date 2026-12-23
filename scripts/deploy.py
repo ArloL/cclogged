@@ -4,6 +4,7 @@
 Takes everything from the CCLOGGED_* variables below, in CI from the production environment.
 CCLOGGED_FTP_DIRECTORY is only needed if the site is not in the FTP user's home.
 This repository's logs are public: output names no host, user or error text that may contain one.
+Breezy's scripts/deploy.py works the same way; keep the two alike.
 """
 
 import base64
@@ -56,13 +57,18 @@ class Site:
         self.login = host, user, password
         self.directory = directory
         self.ftp = None
+        self.phase = ""
 
     def connect(self):
         host, user, password = self.login
+        self.phase = "connect"
         self.ftp = FTPS(host)
+        self.phase = "login"
         self.ftp.login(user, password)
+        self.phase = "prot_p"
         self.ftp.prot_p()
         if self.directory:
+            self.phase = "cwd"
             self.ftp.cwd(self.directory)
 
     def close(self):
@@ -73,18 +79,23 @@ class Site:
     def upload(self, name, data):
         """Under another name first: half a records.php can answer 200 without storing anything."""
         for attempt in range(1, ATTEMPTS + 1):
+            start = time.monotonic()
             try:
                 if not self.ftp:
                     self.connect()
+                self.phase = "STOR"
                 self.ftp.storbinary(f"STOR {name}.new", io.BytesIO(data))
+                self.phase = "rename"
                 self.ftp.rename(f"{name}.new", name)
                 print("uploaded", name, flush=True)
                 return
             except (OSError, EOFError, ftplib.Error) as error:
+                # which step hung, as a timeout alone can't tell a host refusing connections from a stalled transfer
+                problem = f"{describe(error)} in {self.phase} after {time.monotonic() - start:.1f} s"
                 self.close()
                 if attempt == ATTEMPTS:
-                    sys.exit(f"could not upload {name}: {describe(error)}")
-                print(f"retrying {name} after {describe(error)}", flush=True)
+                    sys.exit(f"could not upload {name}: {problem}")
+                print(f"retrying {name} after: {problem}", flush=True)
                 time.sleep(2 * attempt)
 
     def fetch(self, path, token=None, scheme="https"):
