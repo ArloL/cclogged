@@ -8,6 +8,9 @@
 CLAUDE_USAGE_PROBE=1: no status line runs here (cloud sessions), so the verdict asks a nested `claude`
 for the percentages when the last reading is PCT_HEARTBEAT old.
 
+Hooks and the verdict send new records to a server if `server.json` in the log directory holds {"url", "token"},
+or CCLOGGED_URL is set and a proxy adds the token (cloud sessions).
+
 Overrides: CLAUDE_USAGE_DIR, CLAUDE_USAGE_NOW, CLAUDE_USAGE_MACHINE. Standard library only, Python 3.9+.
 """
 
@@ -22,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -44,6 +48,14 @@ TOKEN_WEIGHT = {"in": 1, "out": 5, "cache_read": 0.1, "cache_w5m": 1.25, "cache_
 DEFAULT_K = {"h5": 7e-6, "d7": 8.7e-7}
 # "unknown" loses to any window that has data
 RANK = {"unknown": -1, "go": 0, "slow down": 1, "wait": 2}
+
+
+# The server's limits for one request
+BATCH_LINES = 500
+BATCH_BYTES = 1024 * 1024
+UPLOAD_TIMEOUT = 2
+# No attempt for this long after a failure, so an outage doesn't cost UPLOAD_TIMEOUT per turn
+UPLOAD_PAUSE = 300
 
 
 # --- log files ---
@@ -78,6 +90,13 @@ def day(t):
 
 def compact(d):
     return {k: v for k, v in d.items() if v not in (None, 0, "", {})}
+
+
+def replace_file(path, text):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def append(record):
@@ -231,9 +250,13 @@ def log_turns(payload):
         log_subagents(transcript, event == "SessionEnd")
 
 
+def subagent_transcripts(transcript):
+    return sorted(glob.glob(os.path.join(glob.escape(transcript[:-len(".jsonl")]), "subagents", "agent-*.jsonl")))
+
+
 def log_subagents(transcript, flush):
     """Claude Code fires no SubagentStop for web-fetch agents, so the parent's stop collects what is left."""
-    for path in sorted(glob.glob(os.path.join(glob.escape(transcript[:-len(".jsonl")]), "subagents", "agent-*.jsonl"))):
+    for path in subagent_transcripts(transcript):
         try:
             with open(path[:-len(".jsonl")] + ".meta.json") as f:
                 meta = json.load(f)
@@ -253,10 +276,18 @@ def log_transcript(transcript, agent_type, flush):
     for t in turns:
         append(t)
     consumed = sum(len(r.encode("utf-8", "surrogateescape")) + 1 for r in raw[:consume])
-    tmp = "%s.%d.tmp" % (state, os.getpid())
-    with open(tmp, "w") as f:
-        f.write(str(offset + consumed))
-    os.replace(tmp, state)
+    replace_file(state, str(offset + consumed))
+
+
+def mark_resumed(transcript):
+    """A transcript with content but no saved position comes from another machine, which has sent its usage."""
+    if not transcript or not os.path.isfile(transcript) or os.path.exists(offset_file(transcript)):
+        return
+    os.makedirs(offset_dir(), exist_ok=True)
+    for path in [transcript] + subagent_transcripts(transcript):
+        if not os.path.exists(offset_file(path)):
+            with open(path, "rb") as f:
+                replace_file(offset_file(path), str(f.read().rfind(b"\n") + 1))
 
 
 # --- session start ---
@@ -269,6 +300,9 @@ def session_start(payload):
             f.write("export CLAUDE_USAGE_SESSION=%s\n" % shlex.quote(session))
             if payload.get("transcript_path"):
                 f.write("export CLAUDE_USAGE_TRANSCRIPT=%s\n" % shlex.quote(payload["transcript_path"]))
+    # A compaction in a session's first turn comes before any saved position
+    if server_config() and payload.get("source") != "compact":
+        mark_resumed(payload.get("transcript_path"))
     cutoff = day(now() - KEEP_DAYS * DAY)
     d = log_dir()
     if not os.path.isdir(d):
@@ -305,6 +339,142 @@ def log_pct(status):
     }.items() if v is not None})
     with open(state, "w") as f:
         f.write("%s\t%d" % (key, now()))
+
+
+# --- upload ---
+
+def server_config():
+    """{"url", "token"}, {"error"} if it can't be used, or None without a server."""
+    try:
+        with open(os.path.join(log_dir(), "server.json")) as f:
+            config = json.load(f)
+        url, token = config["url"], config["token"]
+        if not (isinstance(url, str) and isinstance(token, str)):
+            raise ValueError
+    except FileNotFoundError:
+        url, token = os.environ.get("CCLOGGED_URL"), None
+        if not url:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"error": "server.json is not valid"}
+    if not url.startswith(("https://", "http://127.0.0.1:")):
+        return {"error": "URL is not https"}
+    return {"url": url.rstrip("/") + "/records.php", "token": token}
+
+
+def upload_file():
+    return os.path.join(log_dir(), ".upload")
+
+
+def upload_state():
+    """day and offset: the log is sent up to there; reached: last success; error, failed: only after a failure."""
+    try:
+        with open(upload_file()) as f:
+            state = json.load(f)
+        return dict(state, day=str(state["day"]), offset=int(state["offset"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"day": "", "offset": 0}
+
+
+def unsent(day_, offset):
+    """(lines, day, offset after them): the next batch, without what must not leave the machine."""
+    files = {}
+    for name in os.listdir(log_dir()):
+        if name[10:] in (".jsonl", ".jsonl.gz") and name[:10] >= day_:
+            files[name[:10]] = min(name, files.get(name[:10], name))
+    lines, size = [], 0
+    for d in sorted(files):
+        if d != day_:
+            day_, offset = d, 0
+        path = os.path.join(log_dir(), files[d])
+        with (gzip.open if path.endswith(".gz") else open)(path, "rb") as f:
+            f.seek(offset)
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    break
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    record = None
+                if isinstance(record, dict):
+                    record.pop("project", None)
+                    record.pop("branch", None)
+                    line = json.dumps(record, separators=(",", ":"))
+                    if len(lines) == BATCH_LINES or lines and size + len(line) + 1 > BATCH_BYTES:
+                        return lines, day_, offset
+                    lines.append(line)
+                    size += len(line) + 1
+                offset += len(raw)
+    return lines, day_, offset
+
+
+def post(config, lines):
+    """None, or what went wrong."""
+    # Not at the top: the status line starts this script often and never needs it
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        """A redirect would take the token along."""
+
+        def redirect_request(self, *args):
+            return None
+
+    # Filters such as Cloudflare's refuse Python's default User-Agent
+    headers = {"User-Agent": "cclogged", "Content-Type": "application/x-ndjson", "Content-Encoding": "gzip"}
+    if config["token"]:
+        headers["Authorization"] = "Bearer " + config["token"]
+    result = ["no answer"]
+
+    def send():
+        try:
+            request = urllib.request.Request(config["url"], gzip.compress("\n".join(lines).encode()), headers)
+            with urllib.request.build_opener(NoRedirect).open(request, timeout=UPLOAD_TIMEOUT) as response:
+                answer = json.loads(response.read())
+            result[0] = None if isinstance(answer, dict) and "added" in answer else "unexpected answer"
+        except urllib.error.HTTPError as e:
+            result[0] = "token refused" if e.code == 401 else "HTTP %d" % e.code
+        except ValueError:
+            result[0] = "unexpected answer"
+        except Exception:
+            result[0] = "no answer"
+
+    # urllib's timeout is per read and leaves out the name lookup; this one covers it all
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    thread.join(UPLOAD_TIMEOUT)
+    return result[0]
+
+
+def upload():
+    """Sends one batch. Returns the failure to show, if any: {"error", "reached"}."""
+    config = server_config()
+    if not config:
+        return None
+    state = upload_state()
+    if "error" in config:
+        return failure(dict(state, error=config["error"]))
+    if state.get("error") and now() - state.get("failed", 0) < UPLOAD_PAUSE:
+        return failure(state)
+    lines, day_, offset = unsent(state["day"], state["offset"])
+    error = post(config, lines) if lines else None
+    # Another hook may have got further meanwhile
+    state = upload_state()
+    if error:
+        state.update(error=error, failed=now())
+    else:
+        if (day_, offset) > (state["day"], state["offset"]):
+            state.update(day=day_, offset=offset)
+        if lines:
+            state["reached"] = now()
+            state.pop("error", None)
+            state.pop("failed", None)
+    replace_file(upload_file(), json.dumps(state))
+    return failure(state)
+
+
+def failure(state):
+    return {k: state[k] for k in ("error", "reached") if k in state} if state.get("error") else None
 
 
 # --- probe ---
@@ -564,6 +734,10 @@ def format_text(report):
     if report.get("use_5h"):
         s += " (5h resets soon, what's left of it is lost)"
     out.append(s)
+    if report.get("server"):
+        reached = report["server"].get("reached")
+        out.append("server: %s, %s" % (report["server"]["error"],
+                                       "last reached " + when(reached) if reached else "never reached"))
     return "\n".join(out)
 
 
@@ -590,7 +764,10 @@ def hook(payload):
     if payload.get("hook_event_name") == "SessionStart":
         session_start(payload)
     else:
-        log_turns(payload)
+        try:
+            log_turns(payload)
+        finally:
+            upload()
 
 
 def main(argv):
@@ -620,6 +797,12 @@ def main(argv):
     try:
         append(advice(report))
     except OSError:
+        pass
+    try:
+        server = upload()
+        if server:
+            report["server"] = server
+    except Exception:  # never at the verdict's expense
         pass
     print(json.dumps(report) if as_json else format_text(report))
     return 0

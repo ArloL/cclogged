@@ -50,13 +50,27 @@ printf '%s' "$input" | ~/.local/bin/cclogged pct
 
 Where no status line runs, as in cloud sessions, set `CLAUDE_USAGE_PROBE=1`: `cclogged` then asks a nested `claude`, at most every 10 minutes.
 
+### Send the records to a server
+
+Optional. Create a token with `scripts/new-token SOURCE ACCOUNT`, one per machine and account, and add its entry to the `CCLOGGED_TOKENS` secret; the next deploy makes it valid. On a machine, put the token in `usage/server.json` in Claude Code's config directory, readable only by you:
+
+```json
+{ "url": "https://HOST", "token": "TOKEN" }
+```
+
+In a cloud environment, set `CCLOGGED_URL` instead and let a network secret for the host add `Authorization: Bearer TOKEN`.
+
+Records leave after each turn and with each verdict, at most 500 at a time, so earlier days follow over the next few turns. If the server can't be reached or refuses the token, the verdict says so in an extra line.
+
+### Tell agents
+
 Then tell agents, in `CLAUDE.md`, to run `cclogged` before sizing work and to follow its verdict.
 
 ## What it records
 
-One JSON line per turn, limit reading and verdict, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine.
+One JSON line per turn, limit reading and verdict, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
 
-The records and the rules behind the verdict are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [What comes next](docs/superpowers/specs/2026-12-23-cclogged-design.md) is a small server that collects the log of several machines.
+The records and the rules behind the verdict are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [The server's design](docs/superpowers/specs/2026-12-23-cclogged-design.md) also covers what comes next: a verdict that knows the other machines' records.
 
 ## Develop
 
