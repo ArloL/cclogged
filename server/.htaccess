@@ -3,9 +3,10 @@ CGIPassAuth On
 Options -Indexes
 
 # PHP can't read outside the web root here, so config.php is in it. Browsers never get it, even if PHP stops running.
-<Files "config.php">
+# The deploy uploads each file as NAME.new and renames it.
+<FilesMatch "^config\.php|\.new$">
   Require all denied
-</Files>
+</FilesMatch>
 
 RewriteEngine On
 RewriteCond %{HTTPS} !=on

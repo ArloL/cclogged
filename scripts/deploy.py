@@ -37,10 +37,15 @@ class FTPS(ftplib.FTP_TLS):
     """ProFTPD expects data connections to reuse the control connection's TLS session; without it
     some transfers hang."""
 
+    def __init__(self, host):
+        # Python's default for FTP checks no certificate
+        self.verifying = ssl.create_default_context()
+        super().__init__(host, timeout=TIMEOUT, context=self.verifying)
+
     def ntransfercmd(self, cmd, rest=None):
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
         if self._prot_p:
-            conn = self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+            conn = self.verifying.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
         return conn, size
 
 
@@ -52,7 +57,7 @@ class Site:
 
     def connect(self):
         host, user, password = self.login
-        self.ftp = FTPS(host, timeout=TIMEOUT, context=ssl.create_default_context())
+        self.ftp = FTPS(host)
         self.ftp.login(user, password)
         self.ftp.prot_p()
 
@@ -62,11 +67,13 @@ class Site:
             self.ftp = None
 
     def upload(self, name, data):
+        """Under another name first: half a records.php can answer 200 without storing anything."""
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 if not self.ftp:
                     self.connect()
-                self.ftp.storbinary("STOR " + name, io.BytesIO(data))
+                self.ftp.storbinary(f"STOR {name}.new", io.BytesIO(data))
+                self.ftp.rename(f"{name}.new", name)
                 print("uploaded", name, flush=True)
                 return
             except (OSError, EOFError, ftplib.Error) as error:
@@ -137,14 +144,15 @@ def deploy(site, details, tokens):
     probe = secrets.token_urlsafe(32)
     probe_entry = {"hash": hashlib.sha256(probe.encode()).hexdigest(), "source": "deploy", "account": "deploy-check"}
 
-    # First, as it keeps browsers from config.php
+    # No secret leaves before browsers are kept from it. Apache answers 403 even while the file is missing
     site.upload(".htaccess", (SERVER / ".htaccess").read_bytes())
+    for name in ("config.php", "config.php.new"):
+        check(f"{name} gets 403", lambda: site.fetch(name), lambda status, _: status == 403)
     try:
         site.upload("config.php", config_php(details, tokens + [probe_entry]))
         site.upload("records.php", (SERVER / "records.php").read_bytes())
         check("an unknown token gets 401", lambda: site.fetch("records.php", secrets.token_urlsafe(32)),
               lambda status, _: status == 401)
-        check("config.php gets 403", lambda: site.fetch("config.php"), lambda status, _: status == 403)
         check("HTTP is redirected to HTTPS", lambda: site.fetch("records.php", scheme="http"),
               lambda status, location: status in (301, 302, 307, 308) and (location or "").startswith("https://"))
         check("a known token gets 200", lambda: site.fetch("records.php", probe), lambda status, _: status == 200)
