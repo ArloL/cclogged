@@ -8,9 +8,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import zlib
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(TESTS)
@@ -37,6 +40,7 @@ class Base(unittest.TestCase):
         self.env.pop("CLAUDE_USAGE_SESSION", None)
         self.env.pop("CLAUDE_USAGE_TRANSCRIPT", None)
         self.env.pop("CLAUDE_USAGE_PROBE", None)
+        self.env.pop("CCLOGGED_URL", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -580,6 +584,271 @@ class ProbeTests(ReportBase):
         self.assertEqual(self.report()["verdict"], "unknown")
         self.env["PATH"] = os.path.dirname("/bin/sh")
         self.assertEqual(self.report()["verdict"], "unknown", "no claude on PATH")
+
+
+class Collector(BaseHTTPRequestHandler):
+    """Stands in for server/records.php; the test sets how it answers."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.headers.get("Content-Encoding") == "gzip":
+            body = gzip.decompress(body)
+        s = self.server
+        s.requests.append((self.path, dict(self.headers), body.decode().split("\n")))
+        time.sleep(s.delay)
+        try:
+            self.send_response(s.code)
+            if s.location:
+                self.send_header("Location", s.location)
+            self.send_header("Content-Length", str(len(s.answer)))
+            self.end_headers()
+            self.wfile.write(s.answer)
+        except OSError:
+            pass  # the client gave up
+
+    def do_GET(self):
+        self.server.requests.append((self.path, dict(self.headers), []))
+        self.send_error(404)
+
+    def log_message(self, *args):
+        pass
+
+
+class ServerBase(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+        self.server.requests, self.server.delay, self.server.code = [], 0, 200
+        self.server.location, self.server.answer = None, b'{"added":1,"known":0,"rejected":[]}'
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = "http://127.0.0.1:%d" % self.server.server_port
+        os.makedirs(self.dir)
+        self.configure(self.url)
+
+    def configure(self, url):
+        with open(f"{self.dir}/server.json", "w") as f:
+            json.dump({"url": url, "token": "secret"}, f)
+
+    def hook(self, event="Stop", at=NOW, **payload):
+        self.quiet(["hook"], json.dumps(dict({"hook_event_name": event, "session_id": "s1"}, **payload)),
+                   dict(self.env, CLAUDE_USAGE_NOW=str(at)))
+
+    def note(self, n, name="2026-12-20"):
+        with open(f"{self.dir}/{name}.jsonl", "a") as f:
+            f.write(json.dumps({"v": 1, "kind": "pct", "ts": iso(NOW), "h5": n}) + "\n")
+
+    def sent(self):
+        """The h5 of each uploaded line, per request."""
+        return [[json.loads(l).get("h5") for l in lines] for _, _, lines in self.server.requests]
+
+
+class UploadTests(ServerBase):
+    def test_sends_a_finished_turn(self):
+        self.hook(transcript_path=f"{FIX}/main.jsonl")
+        path, headers, lines = self.server.requests[0]
+        self.assertEqual([path, headers["Authorization"], headers["User-Agent"]],
+                         ["/records.php", "Bearer secret", "cclogged"])
+        logged = self.kind("turn")
+        self.assertEqual({t["project"] for t in logged}, {"/p"}, "the local log keeps it")
+        for t in logged:
+            t.pop("project", None), t.pop("branch", None)
+        self.assertEqual([json.loads(l) for l in lines], logged)
+
+    def test_cloud_sends_no_authorization(self):
+        os.remove(f"{self.dir}/server.json")
+        self.env["CCLOGGED_URL"] = self.url + "/"
+        self.note(1)
+        self.hook()
+        path, headers, _ = self.server.requests[0]
+        self.assertEqual([path, headers.get("Authorization")], ["/records.php", None])
+
+    def test_sends_only_what_is_new(self):
+        self.note(1)
+        self.hook()
+        self.hook()
+        self.note(2)
+        self.hook("SubagentStop")
+        self.note(3)
+        self.hook("SessionEnd")
+        self.assertEqual(self.sent(), [[1], [2], [3]])
+
+    def test_leaves_a_line_still_being_written(self):
+        self.note(1)
+        with open(f"{self.dir}/2026-12-20.jsonl", "a") as f:
+            f.write('{"v":1')
+        self.hook()
+        with open(f"{self.dir}/2026-12-20.jsonl", "a") as f:
+            f.write(',"h5":2}\n')
+        self.hook()
+        self.assertEqual(self.sent(), [[1], [2]])
+
+    def test_day_change(self):
+        self.note(1, "2026-12-19")
+        self.hook()
+        self.note(2, "2026-12-19")
+        self.note(3)
+        self.hook()
+        self.assertEqual(self.sent(), [[1], [2, 3]])
+
+    def test_continues_in_a_gzipped_day(self):
+        self.note(1, "2026-12-01")
+        self.hook()
+        self.note(2, "2026-12-01")
+        self.hook("SessionStart")
+        self.assertTrue(os.path.exists(f"{self.dir}/2026-12-01.jsonl.gz"))
+        self.hook()
+        self.assertEqual(self.sent(), [[1], [2]])
+
+    def test_one_batch_of_500_lines_per_hook(self):
+        for n in range(501):
+            self.note(n)
+        self.hook()
+        self.assertEqual([len(b) for b in self.sent()], [500])
+        self.hook()
+        self.assertEqual(self.sent()[1], [500])
+
+    def test_batch_stays_under_1_mb(self):
+        with open(f"{self.dir}/2026-12-20.jsonl", "w") as f:
+            for n in range(400):
+                f.write(json.dumps({"h5": n, "x": "x" * 4000}) + "\n")
+        self.hook()
+        self.hook()
+        for _, _, lines in self.server.requests:
+            self.assertLessEqual(len("\n".join(lines)), 1024 * 1024)
+        self.assertEqual([n for batch in self.sent() for n in batch], list(range(400)))
+
+    def test_skips_garbage(self):
+        with open(f"{self.dir}/2026-12-20.jsonl", "w") as f:
+            f.write("garbage\n[]\n")
+        self.note(1)
+        self.hook()
+        self.assertEqual(self.sent(), [[1]])
+
+    def test_rejected_lines_are_not_retried(self):
+        self.server.answer = b'{"added":0,"known":0,"rejected":[1]}'
+        self.note(1)
+        self.hook()
+        self.hook()
+        self.assertEqual(self.sent(), [[1]])
+
+    def test_failure_pauses_for_5_minutes_and_loses_nothing(self):
+        self.server.code = 500
+        self.note(1)
+        self.hook()
+        self.note(2)
+        self.server.code = 200
+        self.hook(at=NOW + 299)
+        self.assertEqual(self.sent(), [[1]])
+        self.hook(at=NOW + 300)
+        self.assertEqual(self.sent(), [[1], [1, 2]])
+
+    def test_slow_server_costs_2_seconds(self):
+        self.server.delay = 5
+        self.note(1)
+        start = time.monotonic()
+        self.hook()
+        self.assertLess(time.monotonic() - start, 4)
+        self.hook()
+        self.assertEqual(len(self.server.requests), 1, "paused")
+
+    def test_an_answer_that_is_not_the_servers_is_a_failure(self):
+        self.server.answer = b"<html>parked</html>"
+        self.note(1)
+        self.hook()
+        self.server.answer = b'{"added":1,"known":0,"rejected":[]}'
+        self.hook(at=NOW + 300)
+        self.assertEqual(self.sent(), [[1], [1]])
+
+    def test_token_does_not_follow_a_redirect(self):
+        self.server.code, self.server.location = 302, "/elsewhere"
+        self.note(1)
+        self.hook()
+        self.assertEqual([path for path, _, _ in self.server.requests], ["/records.php"])
+
+    def test_token_is_not_sent_unencrypted(self):
+        self.configure("http://cclogged.invalid")
+        self.note(1)
+        self.hook()
+        self.assertIn("server: URL is not https", self.run_cli([]).stdout)
+
+    def test_verdict_uploads_and_status_line_does_not(self):
+        self.quiet(["pct"], open(SAMPLE).read())
+        self.assertEqual(self.server.requests, [])
+        p = self.run_cli([])
+        self.assertEqual([json.loads(l)["kind"] for l in self.server.requests[0][2]], ["pct", "advice"])
+        self.assertNotIn("server:", p.stdout)
+
+    def test_verdict_names_the_failure(self):
+        self.env["TZ"] = "UTC"
+        self.note(1)
+        self.hook()
+        self.server.code = 401
+        self.env["CLAUDE_USAGE_NOW"] = str(NOW + 60)
+        p = self.run_cli([])
+        self.assertEqual((p.returncode, p.stdout.splitlines()[-1]),
+                         (0, "server: token refused, last reached 18:06"))
+        self.assertEqual(json.loads(self.run_cli(["--json"]).stdout)["server"],
+                         {"error": "token refused", "reached": NOW})
+
+    def test_verdict_names_a_server_never_reached(self):
+        self.server.code = 500
+        self.assertEqual(self.run_cli([]).stdout.splitlines()[-1], "server: HTTP 500, never reached")
+
+    def test_broken_configuration_is_named(self):
+        with open(f"{self.dir}/server.json", "w") as f:
+            f.write("{")
+        self.note(1)
+        self.hook()
+        self.assertEqual(self.run_cli([]).stdout.splitlines()[-1], "server: server.json is not valid, never reached")
+
+    def test_without_url_nothing_changes(self):
+        os.remove(f"{self.dir}/server.json")
+        self.hook(transcript_path=f"{FIX}/main.jsonl")
+        self.assertNotIn("server", self.run_cli([]).stdout)
+        self.assertEqual(sorted(os.listdir(self.dir)), [".offsets", "2026-12-20.jsonl"])
+
+
+class ResumeTests(ServerBase):
+    """A session continued where its transcript is, but not its read position."""
+
+    def resume(self, source="resume"):
+        main, subs = f"{self.t}/s1.jsonl", f"{self.t}/s1/subagents"
+        os.makedirs(subs)
+        shutil.copy(f"{FIX}/main.jsonl", main)
+        shutil.copy(f"{FIX}/agent.jsonl", f"{subs}/agent-ag1.jsonl")
+        self.hook("SessionStart", source=source, transcript_path=main)
+        return main
+
+    def test_earlier_usage_is_not_logged_again(self):
+        main = self.resume()
+        self.hook("SessionEnd", transcript_path=main)
+        self.assertEqual(self.kind("turn"), [])
+
+    def test_later_usage_is_logged(self):
+        main = self.resume()
+        last = open(f"{FIX}/main.jsonl").read().splitlines()[-1]
+        with open(main, "a") as f:
+            f.write(last + "\n")
+        self.hook("SessionEnd", transcript_path=main)
+        self.assertEqual([t["out"] for t in self.kind("turn")], [7])
+
+    def test_saved_position_is_kept(self):
+        os.makedirs(f"{self.dir}/.offsets")
+        with open(f"{self.dir}/.offsets/s1", "w") as f:
+            f.write("0")
+        self.hook("SessionEnd", transcript_path=self.resume())
+        self.assertEqual(len([t for t in self.kind("turn") if "agent_type" not in t]), 2)
+
+    def test_compaction_during_the_first_turn_marks_nothing(self):
+        self.hook("SessionEnd", transcript_path=self.resume("compact"))
+        self.assertTrue(self.kind("turn"))
+
+    def test_without_server_it_is_logged_as_before(self):
+        os.remove(f"{self.dir}/server.json")
+        self.hook("SessionEnd", transcript_path=self.resume())
+        self.assertTrue(self.kind("turn"))
 
 
 if __name__ == "__main__":
