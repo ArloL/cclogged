@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Claude Code usage log and budget verdict.
 
   cclogged hook       Stop/SubagentStop/SessionEnd/SessionStart hook (JSON on stdin)
