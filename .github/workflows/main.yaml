@@ -179,10 +179,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    # one deployment at a time, and never cut short
+    # one deployment at a time, never cut short, and each one waiting kept: by default the next to wait cancels it
     concurrency:
       group: deploy
-      cancel-in-progress: false
+      queue: max
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:

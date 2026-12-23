@@ -168,6 +168,16 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(working.mock_calls, [mock.call.storbinary("STOR records.php.new", mock.ANY),
                                               mock.call.rename("records.php.new", "records.php")])
 
+    def test_errors_name_the_step(self):
+        site = self.deploy.Site("https://example.org", "h", "u", "p", "")
+        out = io.StringIO()
+        with mock.patch.object(self.deploy, "FTPS") as ftps, mock.patch.object(self.deploy.time, "sleep"), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+            ftps.return_value.login.side_effect = TimeoutError("secret.example.org timed out")
+            site.upload("records.php", b"x")
+        self.assertRegex(str(raised.exception), r"^could not upload records.php: TimeoutError in login after \d+\.\d s$")
+        self.assertNotIn("secret", out.getvalue())
+
     def test_uploads_into_the_directory_if_one_is_set(self):
         for directory, expected in (("/sub.example.org", [mock.call("/sub.example.org")]), ("", [])):
             with self.subTest(directory), mock.patch.object(self.deploy, "FTPS") as ftps:
