@@ -85,11 +85,13 @@ class ServerCase(unittest.TestCase):
 
     @classmethod
     def write_config(cls, dsn):
-        config = json.dumps({"dsn": dsn, "user": cls.user, "password": cls.password, "tokens": [
+        config = json.dumps({"dsn": dsn, "tokens": [
             {"hash": hashlib.sha256(token.encode()).hexdigest(), "source": source, "account": account}
             for token, (source, account) in TOKENS.items()]})
         with open(cls.config, "w") as f:
-            f.write("<?php return json_decode(<<<'JSON'\n" + config + "\nJSON, true);\n")
+            f.write("<?php return ['user' => getenv('CCLOGGED_TEST_USER') ?: null,"
+                    " 'password' => getenv('CCLOGGED_TEST_PASSWORD') ?: null]"
+                    " + json_decode(<<<'JSON'\n" + config + "\nJSON, true);\n")
 
     def setUp(self):
         self.sql("DELETE FROM records; DELETE FROM accounts")
