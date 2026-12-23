@@ -41,6 +41,14 @@ In `~/.claude/settings.json`, for each of `SessionStart`, `Stop`, `SubagentStop`
 { "hooks": [{ "type": "command", "command": "~/.local/bin/cclogged hook", "timeout": 10 }] }
 ```
 
+A turn can run for hours. To log it on the way, at most every 5 minutes, add the same for `PostToolUse`, in the background:
+
+```json
+{ "hooks": [{ "type": "command", "command": "~/.local/bin/cclogged hook", "timeout": 10, "async": true }] }
+```
+
+A cloud session that archives itself never reaches `Stop`. To log its last minutes, add the first hook for `PreToolUse` too, with `"matcher": "mcp__claude-code-remote__archive_session"`.
+
 The percentages come from the status line. Pass its input on in the status line command:
 
 ```sh
@@ -60,7 +68,7 @@ Optional. Create a token with `scripts/new-token SOURCE ACCOUNT`, one per machin
 
 In a cloud environment, set `CCLOGGED_URL` instead and let a network secret for the host add `Authorization: Bearer TOKEN`.
 
-Records leave after each turn and with each verdict, at most 500 at a time, so earlier days follow over the next few turns. If the server can't be reached or refuses the token, the verdict says so in an extra line.
+Records leave with each of these hooks and each verdict, at most 500 at a time, so earlier days follow over the next few turns. If the server can't be reached or refuses the token, the verdict says so in an extra line.
 
 ### Tell agents
 
@@ -68,7 +76,7 @@ Then tell agents, in `CLAUDE.md`, to run `cclogged` before sizing work and to fo
 
 ## What it records
 
-One JSON line per turn, limit reading and verdict, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
+One JSON line per turn (several for a long one), limit reading and verdict, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
 
 The records and the rules behind the verdict are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [The server's design](docs/superpowers/specs/2026-12-23-cclogged-design.md) also covers what comes next: a verdict that knows the other machines' records.
 

@@ -180,7 +180,7 @@ class TurnTests(Base):
         open(f"{self.dir}/.offsets/main", "w").write("garbage")
         self.stop("Stop", f"{FIX}/main.jsonl")
         self.assertEqual(len(self.lines()), 2)
-        self.assertEqual(sorted(os.listdir(f"{self.dir}/.offsets")), ["main"], "no temp files left")
+        self.assertEqual(sorted(os.listdir(f"{self.dir}/.offsets")), [".lock", "main"], "no temp files left")
 
     def test_survives_bad_input(self):
         self.stop("Stop", f"{self.t}/missing.jsonl")
@@ -597,7 +597,7 @@ class Collector(BaseHTTPRequestHandler):
         s.requests.append((self.path, dict(self.headers), body.decode().split("\n")))
         time.sleep(s.delay)
         try:
-            self.send_response(s.code)
+            self.send_response(s.failures.pop(0) if s.failures else s.code)
             if s.location:
                 self.send_header("Location", s.location)
             self.send_header("Content-Length", str(len(s.answer)))
@@ -618,7 +618,7 @@ class ServerBase(ReportBase):
     def setUp(self):
         super().setUp()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
-        self.server.requests, self.server.delay, self.server.code = [], 0, 200
+        self.server.requests, self.server.delay, self.server.code, self.server.failures = [], 0, 200, []
         self.server.location, self.server.answer = None, b'{"added":1,"known":0,"rejected":[]}'
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -744,14 +744,49 @@ class UploadTests(ServerBase):
         self.hook(at=NOW + 300)
         self.assertEqual(self.sent(), [[1], [1, 2]])
 
-    def test_slow_server_costs_2_seconds(self):
+    def test_brief_failure_is_retried_at_once(self):
+        self.server.failures = [502]
+        self.note(1)
+        self.hook()
+        self.assertEqual(self.sent(), [[1], [1]])
+        self.assertNotIn("server:", self.run_cli([]).stdout)
+
+    def test_refused_token_is_not_retried_at_once(self):
+        self.server.code = 401
+        self.note(1)
+        self.hook()
+        self.assertEqual(self.sent(), [[1]])
+
+    def test_brief_failure_pauses_for_30_seconds(self):
+        self.server.failures = [502, 503]
+        self.note(1)
+        self.hook()
+        self.hook(at=NOW + 29)
+        self.assertEqual(self.sent(), [[1], [1]])
+        self.hook(at=NOW + 30)
+        self.assertEqual(self.sent(), [[1], [1], [1]])
+
+    def test_outage_costs_one_attempt_after_the_first_hook(self):
+        self.server.code = 502
+        self.note(1)
+        self.hook()
+        self.hook(at=NOW + 30)
+        self.assertEqual(len(self.server.requests), 3)
+
+    def test_slow_server_stays_within_the_hook_timeout(self):
         self.server.delay = 5
         self.note(1)
         start = time.monotonic()
         self.hook()
-        self.assertLess(time.monotonic() - start, 4)
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertEqual(len(self.server.requests), 2)
         self.hook()
-        self.assertEqual(len(self.server.requests), 1, "paused")
+        self.assertEqual(len(self.server.requests), 2, "paused")
+
+    def test_session_start_sends_what_an_earlier_session_left(self):
+        self.note(1)
+        self.hook("SessionStart")
+        self.assertEqual(self.sent(), [[1]])
 
     def test_an_answer_that_is_not_the_servers_is_a_failure(self):
         self.server.answer = b"<html>parked</html>"
@@ -808,6 +843,83 @@ class UploadTests(ServerBase):
         self.hook(transcript_path=f"{FIX}/main.jsonl")
         self.assertNotIn("server", self.run_cli([]).stdout)
         self.assertEqual(sorted(os.listdir(self.dir)), [".offsets", "2026-12-20.jsonl"])
+
+
+class DuringTurnTests(ServerBase):
+    """Tool hooks log a turn that is still running."""
+
+    def setUp(self):
+        super().setUp()
+        self.main = f"{self.t}/s1.jsonl"
+        shutil.copy(f"{FIX}/main.jsonl", self.main)
+
+    def tool(self, event="PostToolUse", at=NOW):
+        self.hook(event, at, transcript_path=self.main, tool_name="Bash")
+
+    def logged_before(self, seconds):
+        """The transcript was read to the start that long ago."""
+        os.makedirs(f"{self.dir}/.offsets", exist_ok=True)
+        with open(f"{self.dir}/.offsets/s1", "w") as f:
+            f.write("0")
+        os.utime(f"{self.dir}/.offsets/s1", (NOW - seconds, NOW - seconds))
+
+    def test_first_tool_call_logs_and_sends(self):
+        self.tool()
+        self.assertEqual([t["out"] for t in self.kind("turn")], [100, 20], "C held back")
+        self.assertEqual(len(self.server.requests[0][2]), 2)
+
+    def test_logs_at_most_every_5_minutes(self):
+        self.logged_before(299)
+        self.tool()
+        self.assertEqual((self.kind("turn"), self.server.requests), ([], []))
+        self.logged_before(300)
+        self.tool()
+        self.assertEqual(len(self.kind("turn")), 2)
+
+    def test_before_a_tool_logs_at_any_time(self):
+        self.logged_before(1)
+        self.tool("PreToolUse")
+        self.assertEqual(len(self.kind("turn")), 2)
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_failed_upload_does_not_wait_5_minutes(self):
+        self.server.failures = [502, 502]
+        self.tool()
+        os.utime(f"{self.dir}/.offsets/s1", (NOW, NOW))
+        self.tool(at=NOW + 30)
+        self.assertEqual([len(lines) for _, _, lines in self.server.requests], [2, 2, 2])
+        self.tool(at=NOW + 60)
+        self.assertEqual(len(self.server.requests), 3)
+
+    def test_running_foreground_subagent_is_not_flushed(self):
+        subs = f"{self.t}/s1/subagents"
+        os.makedirs(subs)
+        shutil.copy(f"{FIX}/agent.jsonl", f"{subs}/agent-ag1.jsonl")
+        with open(f"{subs}/agent-ag1.meta.json", "w") as f:
+            json.dump({"agentType": "web-fetch", "requestShape": "foreground"}, f)
+        agent = lambda: [t["out"] for t in self.kind("turn") if "agent_type" in t]
+        self.tool()
+        self.tool("PreToolUse")
+        self.assertEqual(agent(), [], "its last message may still be arriving")
+        self.tool("Stop")
+        self.assertEqual(agent(), [30])
+
+    def test_parallel_hooks_log_each_call_once(self):
+        last = json.loads(open(self.main).read().splitlines()[-1])
+        with open(self.main, "w") as f:
+            for n in range(3001):
+                last["message"]["id"] = "m%d" % n
+                f.write(json.dumps(last) + "\n")
+        payload = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s1", "transcript_path": self.main})
+        hooks = [subprocess.Popen([sys.executable, SCRIPT, "hook"], stdin=subprocess.PIPE, env=self.env, text=True)
+                 for _ in range(8)]
+        for h in hooks:
+            h.stdin.write(payload)
+        for h in hooks:
+            h.stdin.close()
+        for h in hooks:
+            h.wait()
+        self.assertEqual(sum(t["api_calls"] for t in self.kind("turn")), 3000)
 
 
 class ResumeTests(ServerBase):
