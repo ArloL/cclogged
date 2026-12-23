@@ -6,6 +6,7 @@ declare(strict_types=1);
 const MAX_LINE = 4096;
 const MAX_LINES = 500;
 const MAX_BODY = 1024 * 1024;
+const PAGE = 1000;
 const ATTEMPTS = 5;
 
 final class Refusal extends Exception
@@ -20,7 +21,14 @@ function answer(int $status, ?array $body = null): void
         return;
     }
     header('Content-Type: application/json');
-    echo json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $json = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    header('Vary: Accept-Encoding');
+    if (stripos($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') !== false) {
+        ini_set('zlib.output_compression', '0');
+        header('Content-Encoding: gzip');
+        $json = gzencode($json);
+    }
+    echo $json;
 }
 
 function token_entry(array $tokens): ?array
@@ -205,6 +213,31 @@ function insert_locked(PDO $db, array $entry, array $records): int
     return count($records);
 }
 
+function parameter(string $name): int
+{
+    $value = $_GET[$name] ?? '0';
+    if (!is_string($value) || !preg_match('/^\d{1,18}$/D', $value)) {
+        throw new Refusal($name, 400);
+    }
+    return (int) $value;
+}
+
+function read_page(PDO $db, string $account, int $since, int $from): array
+{
+    // First, and as the upper bound: records written meanwhile wait for the next request
+    $version = (int) (query($db, 'SELECT version FROM accounts WHERE name = ?', [$account])->fetchAll()[0]['version'] ?? 0);
+    $rows = query($db, 'SELECT version, source, line FROM records'
+        . ' WHERE account = ? AND version > ? AND version <= ? AND ts >= ? ORDER BY version LIMIT ' . (PAGE + 1),
+        [$account, $since, $version, $from])->fetchAll();
+    $more = count($rows) > PAGE;
+    $rows = array_slice($rows, 0, PAGE);
+    return [
+        'records' => array_map(fn($row) => ['source' => $row['source'], 'line' => $row['line']], $rows),
+        'cursor' => $more ? (int) $rows[PAGE - 1]['version'] : $version,
+        'more' => $more,
+    ];
+}
+
 ini_set('display_errors', '0');
 try {
     $config = require getenv('CCLOGGED_CONFIG') ?: __DIR__ . '/config.php';
@@ -215,8 +248,12 @@ try {
     } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $body = body();
         answer(200, store(connect($config), $entry, $body));
+    } elseif ($_SERVER['REQUEST_METHOD'] === 'GET') {
+        $since = parameter('since');
+        $from = parameter('from');
+        answer(200, read_page(connect($config), $entry['account'], $since, $from));
     } else {
-        header('Allow: POST');
+        header('Allow: GET, POST');
         answer(405, ['error' => 'method']);
     }
 } catch (Refusal $e) {
