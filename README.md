@@ -62,6 +62,9 @@ The records and the rules behind the verdict are described in [the design](docs/
 
 ```bash
 python3 -m unittest discover -s tests
+python3 -m unittest discover -s server/tests
 ```
+
+The second needs PHP 8 with SQLite. `server/` collects the records of several machines; pushes to `main` deploy it with `scripts/deploy.py`, and `scripts/new-token` makes a machine's token. Run `server/schema.sql` once on a new database.
 
 Started in [ArloL/dotfiles](https://github.com/ArloL/dotfiles/tree/c3ee76cbe1c996ae6319db9e0dcfbe0eb541751e/config/claude), where the earlier history is.

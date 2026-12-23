@@ -1,0 +1,12 @@
+# Apache with PHP as CGI or FPM drops the Authorization header unless told to pass it on.
+CGIPassAuth On
+Options -Indexes
+
+# PHP can't read outside the web root here, so config.php is in it. Browsers never get it, even if PHP stops running.
+<Files "config.php">
+  Require all denied
+</Files>
+
+RewriteEngine On
+RewriteCond %{HTTPS} !=on
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
