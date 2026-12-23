@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 SERVER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKENS = {"a1": ("mac-1", "A"), "a2": ("mac-2", "A"), "b1": ("mac-1", "B")}
@@ -272,6 +273,21 @@ class GetTests(ServerCase):
         _, answer, headers = self.request("GET", headers={"Accept-Encoding": "gzip"})
         self.assertEqual(headers["Content-Encoding"], "gzip")
         self.assertEqual(json.loads(gzip.decompress(answer))["cursor"], 1)
+
+
+@unittest.skipUnless(os.environ.get("CCLOGGED_TEST_DSN", "").startswith("mysql:"), "SQLite has no row locks")
+class ConcurrencyTests(ServerCase):
+    workers = 8
+
+    def test_concurrent_writers(self):
+        def write(writer):
+            return sum(self.post(records(range(start, start + 5)), ("a1", "a2")[writer % 2])["added"]
+                       for start in range(writer * 100, writer * 100 + 100, 5))
+
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(write, range(8))), 800)
+        versions = [int(row[0]) for row in self.sql("SELECT version FROM records ORDER BY version")]
+        self.assertEqual(versions, list(range(1, 801)))
 
 
 if __name__ == "__main__":
