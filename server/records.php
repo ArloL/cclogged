@@ -181,8 +181,8 @@ function insert_new(PDO $db, array $entry, array $records): int
 // Outside the transaction: inside, first writers deadlock on the missing row, or read known hashes from before the lock
 function create_account(PDO $db, string $account): void
 {
-    if (!query($db, 'SELECT version FROM accounts WHERE name = ?', [$account])->fetchAll()) {
-        query($db, 'INSERT INTO accounts (name, version) VALUES (?, 0)', [$account]);
+    if (!query($db, 'SELECT version FROM cclogged_accounts WHERE name = ?', [$account])->fetchAll()) {
+        query($db, 'INSERT INTO cclogged_accounts (name, version) VALUES (?, 0)', [$account]);
     }
 }
 
@@ -190,11 +190,11 @@ function insert_locked(PDO $db, array $entry, array $records): int
 {
     $account = $entry['account'];
     $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
-    $version = (int) query($db, 'SELECT version FROM accounts WHERE name = ?' . $lock, [$account])->fetchAll()[0]['version'];
+    $version = (int) query($db, 'SELECT version FROM cclogged_accounts WHERE name = ?' . $lock, [$account])->fetchAll()[0]['version'];
 
     $hashes = array_map(fn($hash) => [hex2bin((string) $hash)], array_keys($records));
     $marks = implode(', ', array_fill(0, count($hashes), '?'));
-    $known = query($db, "SELECT hash FROM records WHERE account = ? AND hash IN ($marks)", [$account, ...$hashes]);
+    $known = query($db, "SELECT hash FROM cclogged_records WHERE account = ? AND hash IN ($marks)", [$account, ...$hashes]);
     foreach ($known->fetchAll() as $row) {
         unset($records[bin2hex($row['hash'])]);
     }
@@ -208,8 +208,8 @@ function insert_locked(PDO $db, array $entry, array $records): int
             $record['ts'], $record['kind'], [$record['line']]);
     }
     $rows = implode(', ', array_fill(0, count($records), '(?, ?, ?, ?, ?, ?, ?)'));
-    query($db, "INSERT INTO records (account, version, source, hash, ts, kind, line) VALUES $rows", $values);
-    query($db, 'UPDATE accounts SET version = ? WHERE name = ?', [$version, $account]);
+    query($db, "INSERT INTO cclogged_records (account, version, source, hash, ts, kind, line) VALUES $rows", $values);
+    query($db, 'UPDATE cclogged_accounts SET version = ? WHERE name = ?', [$version, $account]);
     return count($records);
 }
 
@@ -225,8 +225,8 @@ function parameter(string $name): int
 function read_page(PDO $db, string $account, int $since, int $from): array
 {
     // First, and as the upper bound: records written meanwhile wait for the next request
-    $version = (int) (query($db, 'SELECT version FROM accounts WHERE name = ?', [$account])->fetchAll()[0]['version'] ?? 0);
-    $rows = query($db, 'SELECT version, source, line FROM records'
+    $version = (int) (query($db, 'SELECT version FROM cclogged_accounts WHERE name = ?', [$account])->fetchAll()[0]['version'] ?? 0);
+    $rows = query($db, 'SELECT version, source, line FROM cclogged_records'
         . ' WHERE account = ? AND version > ? AND version <= ? AND ts >= ? ORDER BY version LIMIT ' . (PAGE + 1),
         [$account, $since, $version, $from])->fetchAll();
     $more = count($rows) > PAGE;

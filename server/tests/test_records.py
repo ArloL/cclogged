@@ -48,7 +48,7 @@ class ServerCase(unittest.TestCase):
         cls.user = os.environ.get("CCLOGGED_TEST_USER", "")
         cls.password = os.environ.get("CCLOGGED_TEST_PASSWORD", "")
         with open(os.path.join(SERVER, "schema.sql")) as f:
-            cls.sql("DROP TABLE IF EXISTS records; DROP TABLE IF EXISTS accounts; " + f.read())
+            cls.sql("DROP TABLE IF EXISTS cclogged_records; DROP TABLE IF EXISTS cclogged_accounts; " + f.read())
         cls.config = os.path.join(tmp.name, "config.php")
         cls.write_config(cls.dsn)
 
@@ -94,7 +94,7 @@ class ServerCase(unittest.TestCase):
                     " + json_decode(<<<'JSON'\n" + config + "\nJSON, true);\n")
 
     def setUp(self):
-        self.sql("DELETE FROM records; DELETE FROM accounts")
+        self.sql("DELETE FROM cclogged_records; DELETE FROM cclogged_accounts")
 
     def request(self, method, query="", body=None, token="a1", headers=None):
         headers = dict(headers or {})
@@ -115,7 +115,7 @@ class ServerCase(unittest.TestCase):
         return json.loads(answer)
 
     def stored(self):
-        return int(self.sql("SELECT COUNT(*) FROM records")[0][0])
+        return int(self.sql("SELECT COUNT(*) FROM cclogged_records")[0][0])
 
 
 class PostTests(ServerCase):
@@ -288,7 +288,7 @@ class ConcurrencyTests(ServerCase):
 
         with ThreadPoolExecutor(8) as pool:
             self.assertEqual(sum(pool.map(write, range(8))), 800)
-        versions = [int(row[0]) for row in self.sql("SELECT version FROM records ORDER BY version")]
+        versions = [int(row[0]) for row in self.sql("SELECT version FROM cclogged_records ORDER BY version")]
         self.assertEqual(versions, list(range(1, 801)))
 
 

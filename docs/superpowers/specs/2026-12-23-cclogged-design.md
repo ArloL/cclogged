@@ -71,14 +71,14 @@ Order on each machine: install `cclogged`, then switch the callers, then delete 
 
 ## Server
 
-In `server/`, deployed by the same repository to its own subdomain, database and FTP user, so breezy's deploys and credentials stay untouched. One endpoint, `records.php`, HTTPS only.
+In `server/`, deployed by the same repository to its own subdomain and FTP user, so breezy's deploys stay untouched. The database is breezy's *(Arlo)*, as the hosting plan has only one; hence the tables' prefix. Either app's database user may be able to read the other's tables. One endpoint, `records.php`, HTTPS only.
 
 **Tokens.** 32 random bytes, base64url, sent as `Authorization: Bearer`. One per Mac and account, one per cloud environment. `config.php` lists each token's SHA-256 with a source name and an account, e.g. `mac-1`/`personal`. The deploy writes the list from the repository's `production` environment; adding or revoking a token is an edit and a deploy. The account always comes from the token, never from the request.
 
 **Storage**
 
-- `accounts`: name, version (counter)
-- `records`: account, version, source, hash, ts, kind, line. Primary key (account, version), unique (account, hash)
+- `cclogged_accounts`: name, version (counter)
+- `cclogged_records`: account, version, source, hash, ts, kind, line. Primary key (account, version), unique (account, hash)
 
 A write locks the account's row and numbers its records from the counter. An auto-increment key could show a reader a later record before an earlier one commits, and the cursor would skip it.
 
@@ -168,7 +168,7 @@ A session can continue on a machine that has its transcript but not its read pos
 
 ## Arlo's steps
 
-- Create the subdomain with a certificate, the database and an FTP user in Plesk; put the credentials in the repository's `production` environment
+- Create the subdomain with a certificate and an FTP user in Plesk; put the credentials in the repository's `production` environment
 - Put `server.json` on each Mac, one per account in use
 - Add `CCLOGGED_URL` and the network secret to the personal and the work cloud environment
 

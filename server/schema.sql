@@ -1,9 +1,10 @@
-CREATE TABLE accounts (
+-- Prefixed, as the database is breezy's too, which has a table named records
+CREATE TABLE cclogged_accounts (
   name VARCHAR(64) NOT NULL PRIMARY KEY,
   version BIGINT NOT NULL
 );
 
-CREATE TABLE records (
+CREATE TABLE cclogged_records (
   account VARCHAR(64) NOT NULL,
   version BIGINT NOT NULL,
   source VARCHAR(64) NOT NULL,
