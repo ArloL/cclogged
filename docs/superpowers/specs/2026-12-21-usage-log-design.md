@@ -93,6 +93,8 @@ Claude Code fires no `SubagentStop` for `web-fetch` agents (tested 2026-12-23, 2
 
 Each verdict it gives: `session`, `verdict`, `h5`, `d7`, burn rates, `self_share`, `machine_*` and `elsewhere_*` (%/h per window), `until` (if waiting). Lets later analysis check whether pacing worked.
 
+Since 2026-12-23 also, for the 5h window, `projected_h5`, which the verdict uses, and on trial `forecast_h5` (10th, 50th and 90th percentile at the reset) and `over_h5` (chance of passing the cap), which it doesn't. In a replay of 19 windows the projection was 16 points off on average and 48, always too high, at 15 %/h or more, as it assumes a burst lasts until the reset. The forecast lets the last hour's burn fade to the usual pace. Compare both with what the windows reached around 2027-01-06, before a verdict relies on it.
+
 ## `claude-usage`
 
 `bin/claude-usage [--json]`, run by an agent from its session (session id from `CLAUDE_SESSION_ID` if set, else the most recent transcript in the current project; builder to confirm what is available).
