@@ -115,6 +115,8 @@ Cap: agents may use a window up to `100% − reserve`, where the reserve shrinks
 
 Verdicts compare the projected percentage at reset against the cap: `go` if it stays under, `slow down` if it crosses but the cap isn't reached within the next hour, `wait until <reset>` if the cap is already reached or will be within the hour (thresholds within this are the builder's call). The 1.5% may later be replaced by the measured "elsewhere" share per day.
 
+Percentages come in whole points, so a pace from less than an hour of readings is uncertain by one point over that time. For the 5h window, `slow down` then needs a projection over the cap by more than that; `wait` has no such margin.
+
 Converting units to percent: estimate `k` (% per unit) from past hours on this machine as a lower envelope (hours where local usage explains the most movement), since other machines and claude.ai only add movement. A false `wait` stalls unattended work until the reset, so err towards `go`.
 
 ## Changes

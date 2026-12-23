@@ -426,13 +426,16 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
         return {"pct": 0, "verdict": "go"}
     pct = series.values[-1]
 
-    def burn(span):
+    def observed(span):
         # Baseline: the last observation before the span. If observation stopped earlier, the rise is
         # spread back to that observation instead of being booked inside the span.
         i = series.at(t_now - span)
         if i is None or i < series.start:
             i = series.start
-        covered = t_now - series.times[i]
+        return i, t_now - series.times[i]
+
+    def burn(span):
+        i, covered = observed(span)
         if covered < 600:
             return None
         return max((pct - series.values[i]) * HOUR / covered, 0)
@@ -447,6 +450,11 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
         rate = burn(DAY) if i is not None and i >= series.start else pct * HOUR / max(7 * DAY - left, DAY)
     cap = 100 - per_s * left
     projected = pct + rate * left / HOUR if rate is not None else None
+    # Percentages come in whole points. With less than an hour of readings, one point more or less moves
+    # the 5h projection by several, so it has to be over the cap by more than that
+    margin = None
+    if key == "h5" and rate is not None and observed(span)[1] < HOUR:
+        margin = left / observed(span)[1]
     k = calibrate(series, turns, t_now) or DEFAULT_K[key]
     own = siblings = 0
     for tr in turns:
@@ -457,7 +465,7 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
             siblings += used
     if pct >= cap or (rate and (cap - pct) / rate < 1):
         verdict = "wait"
-    elif projected is not None and projected > cap:
+    elif projected is not None and projected - (margin or 0) > cap:
         verdict = "slow down"
     else:
         verdict = "go"
@@ -470,7 +478,7 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
         "burn_30m": r2(b30), "burn_60m": r2(b60), "burn": r2(rate), "self_per_h": r2(own),
         "machine_per_h": r2(siblings),
         "elsewhere_per_h": r2(max(rate - own - siblings, 0)) if rate is not None else None,
-        "projected": r2(projected), "k": k, "verdict": verdict, "until": until,
+        "projected": r2(projected), "margin": r2(margin), "k": k, "verdict": verdict, "until": until,
     }.items() if v is not None}
 
 

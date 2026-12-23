@@ -13,7 +13,7 @@ verdict: go
 - **this machine**: other sessions here, on the same account
 - **elsewhere**: the rest, such as other machines, cloud sessions and claude.ai
 
-The shares are estimates: tokens are converted to percent at a rate measured from past hours.
+The shares are estimates: tokens are converted to percent at a rate measured from past hours. With less than an hour of readings since a 5-hour reset, `slow down` needs a projection clearly over the cap, as the pace is still uncertain.
 
 ## Install
 
