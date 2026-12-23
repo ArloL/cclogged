@@ -307,6 +307,30 @@ class ReportTests(ReportBase):
         r = self.report()
         self.assertEqual([r["verdict"], r["windows"]["h5"]["projected"]], ["slow down", 120])
 
+    def early(self, before, after, left=int(4.55 * H)):
+        """Only 25 minutes of readings since the 5h reset."""
+        self.pct(-1500, before, NOW + left, 20, NOW + 5 * D)
+        self.pct(0, after, NOW + left, 20, NOW + 5 * D)
+        r = self.report()
+        return r["windows"]["h5"], r["verdict"]
+
+    def test_early_projection_within_a_point_of_the_cap(self):
+        h5, verdict = self.early(1, 9)
+        self.assertEqual([h5["projected"], h5["cap"], h5["margin"], verdict], [96.36, 95.45, 10.92, "go"])
+
+    def test_early_projection_well_over_the_cap(self):
+        self.assertEqual(self.early(1, 15)[1], "slow down")
+
+    def test_early_wait_has_no_margin(self):
+        self.assertEqual(self.early(80, 90)[1], "wait")
+
+    def test_no_margin_after_an_hour_of_readings(self):
+        self.pct(-H, 10, NOW + 4 * H, 20, NOW + 5 * D)
+        self.pct(0, 28, NOW + 4 * H, 20, NOW + 5 * D)
+        r = self.report()
+        h5 = r["windows"]["h5"]
+        self.assertEqual([h5["projected"], h5["cap"], "margin" in h5, r["verdict"]], [100, 96, False, "slow down"])
+
     def test_wait_soon(self):
         self.pct(-H, 80, NOW + 2 * H, 20, NOW + 5 * D)
         self.pct(0, 95, NOW + 2 * H, 20, NOW + 5 * D)
