@@ -490,6 +490,17 @@ class CommandTests(Base):
         p = subprocess.run([SCRIPT, "--json"], capture_output=True, text=True, env=self.env)
         self.assertEqual((p.returncode, json.loads(p.stdout)["verdict"]), (0, "unknown"))
 
+    def test_ignores_python3_on_the_path(self):
+        """A mise shim refuses to run in a project with an untrusted mise.toml."""
+        shims = f"{self.t}/shims"
+        os.makedirs(shims)
+        with open(f"{shims}/python3", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(f"{shims}/python3", 0o755)
+        env = dict(self.env, PATH=shims + os.pathsep + os.environ["PATH"])
+        p = subprocess.run([SCRIPT, "--json"], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_usage_names_the_command(self):
         p = self.run_cli(["--nonsense"])
         self.assertEqual((p.returncode, p.stderr), (2, "usage: cclogged [--json] [--session ID]\n"))

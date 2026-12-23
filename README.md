@@ -17,17 +17,23 @@ The shares are estimates: tokens are converted to percent at a rate measured fro
 
 ## Install
 
-Needs Python 3.9 or newer, nothing else.
+Needs Python 3.9 or newer at `/usr/bin/python3`, nothing else. On a Mac it comes with the Command Line Tools.
 
 ```bash
 mise use --global github:ArloL/cclogged
+mkdir -p ~/.local/bin
+ln -sfn \
+  ~/.local/share/mise/installs/github-arlo-l-cclogged/latest/cclogged \
+  ~/.local/bin/cclogged
 ```
 
-Or take `cclogged` out of an archive of the [latest release](https://github.com/ArloL/cclogged/releases/latest). They all hold the same file; the names are for installers that look for a platform.
+mise may hide a release for its first day; name the version, `github:ArloL/cclogged@VERSION`, to install it sooner.
+
+Or put `cclogged` in `~/.local/bin` from an archive of the [latest release](https://github.com/ArloL/cclogged/releases/latest). They all hold the same file; the names are for installers that look for a platform.
 
 ## Set up
 
-Call `cclogged` by a fixed path in hooks. A mise shim reads the project's `mise.toml` and can refuse to run in an untrusted one, and the hook would then log nothing without a word.
+Call `cclogged` by that path in hooks, not through a mise shim: a shim reads the project's `mise.toml` and can refuse to run in an untrusted one, and the turn would not be logged.
 
 In `~/.claude/settings.json`, for each of `SessionStart`, `Stop`, `SubagentStop` and `SessionEnd`:
 
