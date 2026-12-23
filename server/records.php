@@ -213,6 +213,14 @@ function insert_locked(PDO $db, array $entry, array $records): int
     return count($records);
 }
 
+// Only the deploy's own token carries a schema, as nothing but PHP reaches the database
+function create_tables(PDO $db, string $schema): void
+{
+    foreach (array_filter(array_map('trim', explode(';', $schema))) as $statement) {
+        $db->exec($statement);
+    }
+}
+
 function parameter(string $name): int
 {
     $value = $_GET[$name] ?? '0';
@@ -251,7 +259,11 @@ try {
     } elseif ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $since = parameter('since');
         $from = parameter('from');
-        answer(200, read_page(connect($config), $entry['account'], $since, $from));
+        $db = connect($config);
+        if (isset($entry['schema'])) {
+            create_tables($db, $entry['schema']);
+        }
+        answer(200, read_page($db, $entry['account'], $since, $from));
     } else {
         header('Allow: GET, POST');
         answer(405, ['error' => 'method']);

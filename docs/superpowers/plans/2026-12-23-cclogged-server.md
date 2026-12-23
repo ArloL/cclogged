@@ -110,7 +110,7 @@
 
 ### Task 5: Going live
 
-- [ ] **Step 1 (Arlo):** In Plesk: a subdomain with a certificate, an FTP user whose home is the subdomain and, if Plesk allows a second one, a user of its own for breezy's database. Run `server/schema.sql` once in phpMyAdmin, in that database.
+- [ ] **Step 1 (Arlo):** In Plesk: a subdomain with a certificate, an FTP user whose home is the subdomain and, if Plesk allows a second one, a user of its own for breezy's database. The deploy creates the tables.
 - [ ] **Step 2 (Arlo):** Put the values, prefixed `cclogged-production-`, into `mise.local.toml` of `drifty-arlol`.
 - [ ] **Step 3:** Make four tokens: each of the two accounts on this Mac, the personal account on the other Mac, and the work cloud environment. The personal cloud environment gets a fifth when it is set up. Token values go only into `server.json` on the Macs and to Arlo for the network secret.
 - [ ] **Step 4:** Add the `production` environment to `cclogged` in `drifty.pkl`, limited to protected branches. Check that only `cclogged` drifts, then `drifty --fix`.

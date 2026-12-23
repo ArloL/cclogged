@@ -128,6 +128,8 @@ class DeployTests(unittest.TestCase):
         during = php_value(site.uploads[1][1])["tokens"]
         self.assertEqual(during[0], entry(1))
         self.assertNotIn(during[1]["account"], ["personal"])
+        with open(os.path.join(SCRIPTS, "..", "server", "schema.sql")) as f:
+            self.assertEqual(during[1]["schema"], f.read())
         self.assertEqual(site.tokens(), [entry(1)])
 
     def test_fails_if_a_check_fails(self):

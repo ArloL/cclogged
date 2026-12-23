@@ -1,10 +1,11 @@
+-- Every deploy runs this, split at semicolons. It creates missing tables but changes none
 -- Prefixed, as the database is breezy's too, which has a table named records
-CREATE TABLE cclogged_accounts (
+CREATE TABLE IF NOT EXISTS cclogged_accounts (
   name VARCHAR(64) NOT NULL PRIMARY KEY,
   version BIGINT NOT NULL
 );
 
-CREATE TABLE cclogged_records (
+CREATE TABLE IF NOT EXISTS cclogged_records (
   account VARCHAR(64) NOT NULL,
   version BIGINT NOT NULL,
   source VARCHAR(64) NOT NULL,
