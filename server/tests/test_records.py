@@ -204,5 +204,75 @@ class PostTests(ServerCase):
         self.assertEqual((status, json.loads(answer)), (500, {"error": "server"}))
 
 
+class GetTests(ServerCase):
+    def get(self, query="", token="a1"):
+        status, answer, _ = self.request("GET", query, token=token)
+        self.assertEqual(status, 200, answer)
+        return json.loads(answer)
+
+    def test_reads_back_what_was_sent(self):
+        first, second = [record(1, text='ü "/" \u2028'), '{ "v":1,"ts":"2026-12-23T10:00:00Z", "kind":"pct" }'], [record(2)]
+        self.post(first, "a1")
+        self.post(second, "a2")
+        self.assertEqual(self.get(), {
+            "records": [{"source": "mac-1", "line": first[0]}, {"source": "mac-1", "line": first[1]},
+                        {"source": "mac-2", "line": second[0]}],
+            "cursor": 3, "more": False})
+
+    def test_since_returns_only_newer(self):
+        self.post(records([1, 2]))
+        cursor = self.get()["cursor"]
+        self.assertEqual(self.get(f"?since={cursor}"), {"records": [], "cursor": cursor, "more": False})
+        self.post(records([3]))
+        self.assertEqual([r["line"] for r in self.get(f"?since={cursor}")["records"]], records([3]))
+
+    def test_pages(self):
+        for start in range(0, 2500, 500):
+            self.post(records(range(start, start + 500)))
+        cursor, pages, lines = 0, [], []
+        for _ in range(3):
+            page = self.get(f"?since={cursor}")
+            cursor = page["cursor"]
+            pages.append((len(page["records"]), page["more"]))
+            lines += [r["line"] for r in page["records"]]
+        self.assertEqual(pages, [(1000, True), (1000, True), (500, False)])
+        self.assertEqual(lines, records(range(2500)))
+
+    def test_a_full_last_page_has_no_more(self):
+        for start in (0, 500):
+            self.post(records(range(start, start + 500)))
+        page = self.get()
+        self.assertEqual((len(page["records"]), page["cursor"], page["more"]), (1000, 1000, False))
+
+    def test_from_skips_old_records_for_good(self):
+        self.post(records([1, 2, 3]))
+        self.assertEqual(self.get("?from=1798020001"), {"records": [], "cursor": 3, "more": False})
+
+    def test_from_includes_its_own_second(self):
+        self.post([record(1, ts="2026-12-23T09:59:59Z"), record(2)])
+        self.assertEqual([r["line"] for r in self.get("?from=1798020000")["records"]], records([2]))
+
+    def test_reads_only_the_own_account(self):
+        self.post(records([1]), "a1")
+        self.assertEqual(self.get(token="b1"), {"records": [], "cursor": 0, "more": False})
+
+    def test_new_account_is_empty(self):
+        self.assertEqual(self.get(), {"records": [], "cursor": 0, "more": False})
+
+    def test_bad_parameters(self):
+        for query in ("since=-1", "since=x", "from=x", "since=", "since[]=1", "since=99999999999999999999"):
+            with self.subTest(query):
+                self.assertEqual(self.request("GET", "?" + query)[0], 400)
+
+    def test_unknown_token(self):
+        self.assertEqual(self.request("GET", token="c1")[:2], (401, b""))
+
+    def test_gzips_the_answer(self):
+        self.post(records([1]))
+        _, answer, headers = self.request("GET", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(headers["Content-Encoding"], "gzip")
+        self.assertEqual(json.loads(gzip.decompress(answer))["cursor"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
