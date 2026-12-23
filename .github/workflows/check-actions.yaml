@@ -1,0 +1,110 @@
+name: Check actions
+
+on:
+  # push is limited to the trunk branch: pull_request covers every branch that
+  # has one, and a fork's pushes never reach this repository. workflow_dispatch
+  # is there for a branch with no pull request open.
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+  workflow_dispatch:
+  schedule:
+  - cron: "40 22 10 * *"
+permissions: {}
+
+jobs:
+  debug:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+    - name: Dump GitHub context
+      env:
+        GITHUB_CONTEXT: ${{ toJSON(github) }}
+      run: echo "$GITHUB_CONTEXT"
+    - name: Dump job context
+      env:
+        JOB_CONTEXT: ${{ toJSON(job) }}
+      run: echo "$JOB_CONTEXT"
+    - name: Dump steps context
+      env:
+        STEPS_CONTEXT: ${{ toJSON(steps) }}
+      run: echo "$STEPS_CONTEXT"
+    - name: Dump runner context
+      env:
+        RUNNER_CONTEXT: ${{ toJSON(runner) }}
+      run: echo "$RUNNER_CONTEXT"
+    - name: Dump strategy context
+      env:
+        STRATEGY_CONTEXT: ${{ toJSON(strategy) }}
+      run: echo "$STRATEGY_CONTEXT"
+    - name: Dump matrix context
+      env:
+        MATRIX_CONTEXT: ${{ toJSON(matrix) }}
+      run: echo "$MATRIX_CONTEXT"
+    - name: Dump environment variables
+      run: set
+  actionlint:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        cache: false
+        go-version: stable
+    - name: run actionlint
+      env:
+        # renovate: datasource=go depName=actionlint.kjanat.dev
+        ACTIONLINT_VERSION: v1.17.1
+      run: |
+        go run "actionlint.kjanat.dev/cmd/actionlint@${ACTIONLINT_VERSION}"
+  zizmor:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install the latest version of uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+    - name: Run zizmor 🌈
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # renovate: datasource=pypi depName=zizmor
+        ZIZMOR_VERSION: 1.33.1
+      run: |
+        uvx --no-build "zizmor@${ZIZMOR_VERSION}" --format sarif . > results.sarif
+    - name: Upload SARIF file
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        category: zizmor
+        sarif_file: results.sarif
+  required-status-check:
+    name: check-actions.required-status-check
+    needs:
+    - actionlint
+    - zizmor
+    # GitHub Actions skips this job when any of the dependents fail. And skips
+    # are considered success in their weird logic. So we always run it and fail
+    # ourselves if necessary
+    if: always()
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+    - run: echo "Use this job as the required status check of this workflow"
+    - name: Check that all jobs were successful
+      env:
+        RESULTS: ${{ toJSON(needs) }}
+      run: |
+        echo "$RESULTS" | jq --exit-status 'all(.result == "success")' || exit 1

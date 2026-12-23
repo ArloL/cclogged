@@ -1,0 +1,61 @@
+# cclogged
+
+Logs what Claude Code uses of an account's 5-hour and 7-day limits, and tells agents whether to go on, slow down or wait.
+
+```
+$ cclogged
+5h  26% cap 99.6%  resets 10:50 (0h23m)  burn 7%/h  you 2.8%/h  this machine 2.9%/h  elsewhere 1.3%/h  go
+7d  23% cap 94.2%  resets Sun 07:00 (92h33m)  burn 0.5%/h  you 0%/h  this machine 0.4%/h  elsewhere 0%/h  go
+verdict: go
+```
+
+- **you**: the session that asks, with its subagents
+- **this machine**: other sessions here, on the same account
+- **elsewhere**: the rest, such as other machines, cloud sessions and claude.ai
+
+The shares are estimates: tokens are converted to percent at a rate measured from past hours.
+
+## Install
+
+Needs Python 3.9 or newer, nothing else.
+
+```bash
+mise use --global github:ArloL/cclogged
+```
+
+Or take `cclogged` out of an archive of the [latest release](https://github.com/ArloL/cclogged/releases/latest). They all hold the same file; the names are for installers that look for a platform.
+
+## Set up
+
+Call `cclogged` by a fixed path in hooks. A mise shim reads the project's `mise.toml` and can refuse to run in an untrusted one, and the hook would then log nothing without a word.
+
+In `~/.claude/settings.json`, for each of `SessionStart`, `Stop`, `SubagentStop` and `SessionEnd`:
+
+```json
+{ "hooks": [{ "type": "command", "command": "~/.local/bin/cclogged hook", "timeout": 10 }] }
+```
+
+The percentages come from the status line. Pass its input on in the status line command:
+
+```sh
+input=$(cat)
+printf '%s' "$input" | ~/.local/bin/cclogged pct
+```
+
+Where no status line runs, as in cloud sessions, set `CLAUDE_USAGE_PROBE=1`: `cclogged` then asks a nested `claude`, at most every 10 minutes.
+
+Then tell agents, in `CLAUDE.md`, to run `cclogged` before sizing work and to follow its verdict.
+
+## What it records
+
+One JSON line per turn, limit reading and verdict, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine.
+
+The records and the rules behind the verdict are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [What comes next](docs/superpowers/specs/2026-12-23-cclogged-design.md) is a small server that collects the log of several machines.
+
+## Develop
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+Started in [ArloL/dotfiles](https://github.com/ArloL/dotfiles/tree/c3ee76cbe1c996ae6319db9e0dcfbe0eb541751e/config/claude), where the earlier history is.
