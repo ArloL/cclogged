@@ -1,14 +1,14 @@
 #!/usr/bin/python3
-"""Claude Code usage log and budget verdict.
+"""Claude Code usage log and report of the limits.
 
   cclogged hook       SessionStart/PreToolUse/PostToolUse/Stop/SubagentStop/SessionEnd hook (JSON on stdin)
   cclogged pct        status-line JSON on stdin; logs 5h/7d percentage changes
-  cclogged [--json] [--session ID]   verdict for agents
+  cclogged [--json] [--session ID]   usage, pace and cost per subagent, for agents
 
-CLAUDE_USAGE_PROBE=1: no status line runs here (cloud sessions), so the verdict asks a nested `claude`
+CLAUDE_USAGE_PROBE=1: no status line runs here (cloud sessions), so the report asks a nested `claude`
 for the percentages when the last reading is PCT_HEARTBEAT old.
 
-Hooks and the verdict send new records to a server if `server.json` in the log directory holds {"url", "token"},
+Hooks and the report send new records to a server if `server.json` in the log directory holds {"url", "token"},
 or CCLOGGED_URL is set and a proxy adds the token (cloud sessions).
 
 Overrides: CLAUDE_USAGE_DIR, CLAUDE_USAGE_NOW, CLAUDE_USAGE_MACHINE. Standard library only, Python 3.9+.
@@ -20,7 +20,6 @@ import fcntl
 import glob
 import gzip
 import json
-import math
 import os
 import shlex
 import shutil
@@ -37,25 +36,18 @@ DAY = 86400
 KEEP_DAYS = 8
 # Log an unchanged percentage this often, so gaps in observation are visible
 PCT_HEARTBEAT = 600
-# Reserve per second until reset: 1% per hour (5h), 1.5% per day (7d)
-WINDOWS = {"h5": ("h5_resets", 1 / HOUR), "d7": ("d7_resets", 1.5 / DAY)}
+WINDOWS = {"h5": "h5_resets", "d7": "d7_resets"}
 LABELS = {"h5": "5h", "d7": "7d"}
 # A 7d % this many points lower can be a reset used early
 EARLY_RESET_DROP = 10
 
-# A 7d "slow down" gives way when the 5h window resets within the hour, unless 7d is this close to its
-# cap: a whole 5h window is about 12 points of 7d
-D7_MARGIN = 15
 # Units: tokens weighted by list price relative to Opus input tokens
 MODEL_WEIGHT = [("opus", 1.0), ("sonnet", 0.6), ("haiku", 0.2)]
 TOKEN_WEIGHT = {"in": 1, "out": 5, "cache_read": 0.1, "cache_w5m": 1.25, "cache_w1h": 2}
 # % per unit until a machine has its own history (a cloud VM never does); measured on a Mac, 2026-12-22
 DEFAULT_K = {"h5": 7e-6, "d7": 8.7e-7}
-# Finished 5h windows the forecast needs. It is only logged, to compare it with the projection behind the verdict
-FORECAST_WINDOWS = 5
-# "unknown" loses to any window that has data
-RANK = {"unknown": -1, "go": 0, "slow down": 1, "wait": 2}
-
+# Subagents of a model needed to say what one costs
+MIN_SUBAGENTS = 5
 
 # The server's limits for one request
 BATCH_LINES = 500
@@ -696,111 +688,75 @@ def calibrate(series, turns, t_now):
     return ratios[int(0.2 * (len(ratios) - 1))]
 
 
-def forecast(series, t_now, burn, cap):
-    """([10th, 50th, 90th percentile] of the 5h % at the reset, chance of passing the cap), or None.
-
-    The last hour's burn fades to the usual pace within about an hour. The spread is how far the same
-    forecast was off in finished windows.
-    """
-    past, first = [], 0
-    for i in range(1, series.start + 1):
-        if series.resets[i] != series.resets[first]:
-            if isinstance(series.resets[first], (int, float)) and series.resets[first] <= t_now:
-                past.append((first, i - 1))
-            first = i
-    if len(past) < FORECAST_WINDOWS:
-        return None
-    points = []  # burn, hours left, how much was still to come
-    for first, last in past:
-        t = series.times[first] + 600
-        while t <= series.resets[first] - 600:
-            i = series.at(t)
-            # No recent reading: nobody was working, so nobody would have asked
-            if first <= i <= last and t - series.times[i] < 1800:
-                b = max(series.at(t - HOUR) or 0, first)
-                points.append(((series.values[i] - series.values[b]) * HOUR / (t - series.times[b]),
-                               (series.resets[first] - t) / HOUR, series.values[last] - series.values[i]))
-            t += 600
-    if not points:
-        return None
-    usual = sum(rise for _, _, rise in points) / sum(left for _, left, _ in points)
-
-    def expected(rate, left):
-        return max(usual * left + (rate - usual) * (1 - math.exp(-left)), 0.5)
-
-    misses = sorted(rise / expected(rate, left) for rate, left, rise in points)
-    pct, ahead = series.values[-1], expected(burn, (series.resets[-1] - t_now) / HOUR)
-    ends = [pct + miss * ahead for miss in misses]
-    return [r2(ends[int(q * (len(ends) - 1))]) for q in (0.1, 0.5, 0.9)], r2(sum(e > cap for e in ends) / len(ends))
+def known(d):
+    return {k: v for k, v in d.items() if v is not None}
 
 
-def window(key, rkey, per_s, pcts, turns, t_now, session):
+def window(key, rkey, pcts, turns, t_now, session):
     samples = [dict(p, resets=p.get(rkey)) for p in pcts if isinstance(p.get(key), (int, float))]
     if not samples:
-        return {"verdict": "unknown"}
+        return {}
     series = Series(samples, key)
-    resets = samples[-1]["resets"]
-    if not isinstance(resets, (int, float)) or resets <= t_now:
-        return {"pct": 0, "verdict": "go"}
-    pct = series.values[-1]
+    resets, pct = samples[-1]["resets"], series.values[-1]
+    if not isinstance(resets, (int, float)):
+        return {"pct": pct, "points_left": r2(100 - pct)}
+    if resets <= t_now:
+        return {"last_reset": resets}
 
-    def observed(span):
+    def burn(span):
         # Baseline: the last observation before the span. If observation stopped earlier, the rise is
         # spread back to that observation instead of being booked inside the span.
         i = series.at(t_now - span)
         if i is None or i < series.start:
             i = series.start
-        return i, t_now - series.times[i]
+        covered = t_now - series.times[i]
+        return max((pct - series.values[i]) * HOUR / covered, 0) if covered >= 600 else None
 
-    def burn(span):
-        i, covered = observed(span)
-        if covered < 600:
-            return None
-        return max((pct - series.values[i]) * HOUR / covered, 0)
-
-    b30, b60 = burn(1800), burn(HOUR)
     left = resets - t_now
-    # 7d: an hour says nothing about nights, so take the last 24 h, or the average since the reset
-    rate, span = b60, HOUR
-    if key == "d7":
-        span = DAY
-        i = series.at(t_now - DAY)
+    if key == "h5":
+        rate, span = burn(HOUR), HOUR
+        paces = {"burn_10m": burn(600), "burn_60m": rate}
+    else:
         began = series.times[series.start] if series.early else resets - 7 * DAY
-        rate = burn(DAY) if i is not None and i >= series.start else pct * HOUR / max(t_now - began, DAY)
-    cap = 100 - per_s * left
-    projected = pct + rate * left / HOUR if rate is not None else None
-    # Percentages come in whole points. With less than an hour of readings, one point more or less moves
-    # the 5h projection by several, so it has to be over the cap by more than that
-    margin = None
-    if key == "h5" and rate is not None and observed(span)[1] < HOUR:
-        margin = left / observed(span)[1]
-    ahead = forecast(series, t_now, rate, cap) if key == "h5" and rate is not None else None
+        elapsed = t_now - began
+        since = pct * HOUR / elapsed if elapsed >= 600 else None
+        i = series.at(t_now - DAY)
+        day_ = burn(DAY) if i is not None and i >= series.start else None
+        rate, span = (day_, DAY) if day_ is not None else (since, max(elapsed, 600))
+        # The first day says nothing about nights
+        paces = {"burn_24h": day_, "projected_24h": pct + day_ * left / HOUR if day_ is not None else None,
+                 "burn_since_reset": since,
+                 "projected_since_reset": pct + since * left / HOUR if elapsed >= DAY else None}
     k = calibrate(series, turns, t_now) or DEFAULT_K[key]
-    own = siblings = 0
+    own = others = 0
     for tr in turns:
         used = units_between(tr, t_now - span, t_now + 1) * k * HOUR / span
         if tr.get("session") == session:
             own += used
         else:
-            siblings += used
-    if pct >= cap or (rate and (cap - pct) / rate < 1):
-        verdict = "wait"
-    elif projected is not None and projected - (margin or 0) > cap:
-        verdict = "slow down"
-    else:
-        verdict = "go"
-    until = None
-    if verdict == "wait":
-        # When the rising cap passes pct + 1, at least 30 min out, at most the reset
-        until = math.floor(min(resets, max(t_now + 1800, resets - (100 - pct - 1) / per_s)))
-    return {k2: v for k2, v in {
-        "pct": pct, "resets": resets, "left_h": r2(left / HOUR), "cap": r2(cap),
-        "burn_30m": r2(b30), "burn_60m": r2(b60), "burn": r2(rate), "self_per_h": r2(own),
-        "machine_per_h": r2(siblings),
-        "elsewhere_per_h": r2(max(rate - own - siblings, 0)) if rate is not None else None,
-        "projected": r2(projected), "margin": r2(margin), "k": k, "verdict": verdict, "until": until,
-        "forecast": ahead and ahead[0], "over": ahead and ahead[1],
-    }.items() if v is not None}
+            others += used
+    return known({
+        "pct": pct, "points_left": r2(100 - pct), "resets": resets, "left_h": r2(left / HOUR),
+        **{name: r2(x) for name, x in paces.items()}, "self_per_h": r2(own), "machine_per_h": r2(others),
+        "elsewhere_per_h": r2(max(rate - own - others, 0)) if rate is not None else None, "k": k,
+    })
+
+
+def subagent_costs(turns, k):
+    """{model: how many ran, median and 90th percentile of what one used, in points of 5h}."""
+    used = {}
+    for tr in turns:
+        name = next((name for name, _ in MODEL_WEIGHT if name in (tr.get("model") or "")), None)
+        if tr.get("agent") and name:
+            agents = used.setdefault(name, Counter())
+            agents[tr["agent"]] += units(tr) * k
+    out = {}
+    for name, agents in used.items():
+        costs = sorted(agents.values())
+        if len(costs) >= MIN_SUBAGENTS:
+            out[name] = {"n": len(costs), "median": r2(costs[int(0.5 * (len(costs) - 1))]),
+                         "p90": r2(costs[int(0.9 * (len(costs) - 1))])}
+    return out
 
 
 def unlogged_turns(transcript):
@@ -819,21 +775,10 @@ def build_report(records, t_now, session, transcript=None):
             timed.append(dict(r, t=t, t0=t0 if t0 is not None and t0 <= t else t))
     pcts = sorted((r for r in timed if r.get("kind") == "pct"), key=lambda r: r["t"])
     turns = [r for r in timed if r.get("kind") == "turn"]
-    windows = {name: window(name, rkey, per_s, pcts, turns, t_now, session)
-               for name, (rkey, per_s) in WINDOWS.items()}
-    verdict = max((w["verdict"] for w in windows.values()), key=RANK.get)
-    h5, d7 = windows["h5"], windows["d7"]
-    use_5h = verdict == "slow down" and h5["verdict"] == "go" and h5.get("left_h", 5) < 1 \
-        and d7["pct"] + D7_MARGIN <= d7["cap"]
-    limited_by = [name for name, w in windows.items() if w["verdict"] == verdict and RANK[verdict] > 0]
-    if use_5h:
-        verdict, limited_by = "go", []
-    until = max((w["until"] for w in windows.values() if w.get("until")), default=None)
-    return {k: v for k, v in {
-        "now": t_now, "session": session or None, "k": windows["h5"].get("k"), "verdict": verdict,
-        "limited_by": limited_by or None, "use_5h": use_5h or None,
-        "until": until if verdict == "wait" else None, "windows": windows,
-    }.items() if v is not None}
+    windows = {name: window(name, rkey, pcts, turns, t_now, session) for name, rkey in WINDOWS.items()}
+    k = windows["h5"].get("k")
+    return known({"now": t_now, "session": session or None, "k": k, "windows": windows,
+                  "subagents": subagent_costs(turns, k) or None if k else None})
 
 
 def advice(report):
@@ -841,15 +786,23 @@ def advice(report):
     share = None
     if h5.get("self_per_h") is not None and h5.get("burn_60m"):
         share = round(h5["self_per_h"] / h5["burn_60m"], 2)
-    return {k: v for k, v in {
+    return known({
         "v": 1, "kind": "advice", "ts": iso(report["now"]), "machine": machine(),
-        "session": report.get("session"), "verdict": report["verdict"], "until": report.get("until"),
-        "h5": h5.get("pct"), "d7": d7.get("pct"), "burn_h5": h5.get("burn_60m"), "burn_d7": d7.get("burn"),
+        "session": report.get("session"), "h5": h5.get("pct"), "d7": d7.get("pct"),
+        "burn_h5": h5.get("burn_60m"), "burn_h5_10m": h5.get("burn_10m"),
+        "burn_d7": d7.get("burn_24h", d7.get("burn_since_reset")), "burn_d7_since_reset": d7.get("burn_since_reset"),
         "self_share": share,
         "machine_h5": h5.get("machine_per_h"), "elsewhere_h5": h5.get("elsewhere_per_h"),
         "machine_d7": d7.get("machine_per_h"), "elsewhere_d7": d7.get("elsewhere_per_h"),
-        "projected_h5": h5.get("projected"), "forecast_h5": h5.get("forecast"), "over_h5": h5.get("over"),
-    }.items() if v is not None}
+        "projected_d7": d7.get("projected_24h"), "projected_d7_since_reset": d7.get("projected_since_reset"),
+        "subagents": report.get("subagents"),
+    })
+
+
+# The pace lines of each window: field, label, the projection it gives
+PACES = {"h5": [[("burn_10m", "last 10 min", None), ("burn_60m", "last 60 min", None)]],
+         "d7": [[("burn_24h", "last 24 h", "projected_24h")],
+                [("burn_since_reset", "since the last reset", "projected_since_reset")]]}
 
 
 def format_text(report):
@@ -860,32 +813,42 @@ def format_text(report):
         return time.strftime("%H:%M" if same_day else "%a %H:%M", time.localtime(t))
 
     def num(x):
-        return "?" if x is None else ("%.1f" % x).rstrip("0").rstrip(".")
+        return ("%.1f" % x).rstrip("0").rstrip(".")
 
-    def rate(x):
-        return "?" if x is None else num(x) + "%/h"
+    def pace_lines(name, w):
+        split = None
+        if w.get("elsewhere_per_h") is not None:
+            split = " (this session %s, others here %s, elsewhere %s)" % tuple(
+                num(w[k]) for k in ("self_per_h", "machine_per_h", "elsewhere_per_h"))
+        lines = []
+        for paces in PACES[name]:
+            shown = [(w[k], label, w.get(projected)) for k, label, projected in paces if k in w]
+            if not shown:
+                continue
+            s = ", ".join("%s%%/h %s" % (num(x), label) for x, label, _ in shown)
+            if split and not lines:
+                s += split
+            if shown[-1][2] is not None:
+                s += ", %.0f%% at the reset" % shown[-1][2]
+            lines.append(("          " if lines else "    pace: ") + s)
+        return lines
 
     out = []
     for name, label in LABELS.items():
         w = report["windows"][name]
-        s = "%s  %s%%" % (label, num(w.get("pct")))
-        if "cap" in w:
-            s += " cap %s%%" % num(w["cap"])
-        if "resets" in w:
-            left = (w["resets"] - t_now) // 60
-            s += "  resets %s (%dh%02dm)" % (when(w["resets"]), left // 60, left % 60)
-        s += "  burn %s  you %s  this machine %s  elsewhere %s  %s" % (
-            rate(w.get("burn")), rate(w.get("self_per_h")), rate(w.get("machine_per_h")),
-            rate(w.get("elsewhere_per_h")), w["verdict"])
-        if w.get("until"):
-            s += " until " + when(w["until"])
-        out.append(s)
-    s = "verdict: " + report["verdict"] + (" until " + when(report["until"]) if report.get("until") else "")
-    if report.get("limited_by"):
-        s += " (%s)" % ", ".join(LABELS[name] for name in report["limited_by"])
-    if report.get("use_5h"):
-        s += " (5h resets soon, what's left of it is lost)"
-    out.append(s)
+        if "last_reset" in w:
+            out.append("%s  no reading since the reset at %s" % (label, when(w["last_reset"])))
+        elif "pct" not in w:
+            out.append(label + "  no limit data")
+        else:
+            s = "%s  %s%% used, %s points left" % (label, num(w["pct"]), num(w["points_left"]))
+            if "resets" in w:
+                left = (w["resets"] - t_now) // 60
+                s += ", resets %s (%dh%02dm)" % (when(w["resets"]), left // 60, left % 60)
+            out += [s] + pace_lines(name, w)
+    for name, cost in report.get("subagents", {}).items():
+        out.append("one %s subagent: typically at least %s points of 5h, 1 in 10 over %s (%d measured)" % (
+            name.capitalize(), num(cost["median"]), num(cost["p90"]), cost["n"]))
     if report.get("server"):
         reached = report["server"].get("reached")
         out.append("server: %s, %s" % (report["server"]["error"],
@@ -958,10 +921,10 @@ def main(argv):
     except OSError:
         pass
     try:
-        server = upload(session, "verdict")
+        server = upload(session, "report")
         if server:
             report["server"] = server
-    except Exception:  # never at the verdict's expense
+    except Exception:  # never at the report's expense
         pass
     print(json.dumps(report) if as_json else format_text(report))
     return 0

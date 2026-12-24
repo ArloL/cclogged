@@ -10,7 +10,7 @@ Secondary: keep enough history for later analysis (which projects, models, effor
 
 - An append-only log per machine of usage per turn and of the account's 5h/7d percentage over time
 - Subagent usage recorded and tied to the parent session
-- `claude-usage`: one command agents run before sizing work; it reports burn rate, own share, projected exhaustion versus reset, and a verdict
+- `claude-usage`: one command agents run before sizing work; it reports what is left, burn rates, own share and the cost of a subagent
 - Records that could later be posted to a server unchanged
 
 ## Non-goals
@@ -91,9 +91,9 @@ Claude Code fires no `SubagentStop` for `web-fetch` agents (tested 2026-12-23, 2
 
 ### `advice` (from `claude-usage`)
 
-Each verdict it gives: `session`, `verdict`, `h5`, `d7`, burn rates, `self_share`, `machine_*` and `elsewhere_*` (%/h per window), `until` (if waiting). Lets later analysis check whether pacing worked.
+The numbers of each report: `session`, `h5`, `d7`, burn rates, `self_share`, `machine_*` and `elsewhere_*` (%/h per window), `projected_d7` and `projected_d7_since_reset`, `subagents`. Lets later analysis check what agents did with them.
 
-Since 2026-12-23 also, for the 5h window, `projected_h5`, which the verdict uses, and on trial `forecast_h5` (10th, 50th and 90th percentile at the reset) and `over_h5` (chance of passing the cap), which it doesn't. In a replay of 19 windows the projection was 16 points off on average and 48, always too high, at 15 %/h or more, as it assumes a burst lasts until the reset. The forecast lets the last hour's burn fade to the usual pace. Compare both with what the windows reached around 2027-01-06, before a verdict relies on it.
+Records before 2026-12-25 also hold a `verdict` with `until`, and for the 5h window `projected_h5`, `forecast_h5` and `over_h5`. See "Why no verdict".
 
 ## `claude-usage`
 
@@ -105,21 +105,19 @@ Reports:
 - Burn rate in %/h from `pct` lines: 5h over the last hour; 7d over the last 24 hours, or the average since its reset, so nights count
 - Own usage over the same span: this session plus its subagents, in cost-weighted units (tokens weighted by list price per model: cache reads cheap, output expensive)
 - Own share of the percentage movement, "this machine" (its other sessions on the account) and "elsewhere" as the rest: other machines, cloud sessions, claude.ai, and turns still running in other sessions here
-- Projected time to 100% for each window versus its reset
-- Verdict: `go`, `slow down`, or `wait until <local time>`; the stricter of the 5h and 7d results wins
+- 5h: the pace of the last 10 minutes too, which shows whether a burst goes on
+- 7d: the percentage at the reset, both at the last 24 hours' pace and at the average since the reset, as one busy day moves the first a lot. The second only after a day
+- What one subagent used, per model: median and 90th percentile over 8 days, from five subagents on
 
-A 7d `slow down` becomes `go` when the 5h window says `go` and resets within the hour, since what is left of it is lost, unless 7d is within 15 points of its cap.
+### Why no verdict
 
-Cap: agents may use a window up to `100% − reserve`, where the reserve shrinks as the reset nears (Arlo's decision):
+Until 2026-12-25 it said `go`, `slow down` or `wait until <time>`, against a cap a little below 100%. Arlo dropped it: agents should get data, not constraints.
 
-- 7d: 1.5% per day left until reset (Friday ≈ 95.5%, Saturday ≈ 97%, Sunday ≈ 98.5%)
-- 5h: 1% per hour left (95% at window start, 99% in the last hour)
+- `slow down` came at 44% of 7d because of one busy day (#18), and `wait` with 17% of 5h left (#24)
+- The rule can't know what an agent is about to start. At 91%, eight subagents used up the rest within a minute, against a measured 52.5 %/h
+- A forecast from past windows, logged on trial, gave a 2% chance of passing the cap two hours before that window was full
 
-Verdicts compare the projected percentage at reset against the cap: `go` if it stays under, `slow down` if it crosses but the cap isn't reached within the next hour, `wait until <reset>` if the cap is already reached or will be within the hour (thresholds within this are the builder's call). The 1.5% may later be replaced by the measured "elsewhere" share per day.
-
-Percentages come in whole points, so a pace from less than an hour of readings is uncertain by one point over that time. For the 5h window, `slow down` then needs a projection over the cap by more than that; `wait` has no such margin.
-
-Converting units to percent: estimate `k` (% per unit) from past hours on this machine as a lower envelope (hours where local usage explains the most movement), since other machines and claude.ai only add movement. A false `wait` stalls unattended work until the reset, so err towards `go`.
+Converting units to percent: estimate `k` (% per unit) from past hours on this machine as a lower envelope (hours where local usage explains the most movement), since other machines and claude.ai only add movement. The shares and the cost of a subagent are therefore rather too low: on 2026-12-24 the rate was 2.9 points per million units, and about 4 with the cloud sessions' records counted.
 
 ## Changes
 
@@ -127,8 +125,8 @@ Converting units to percent: estimate `k` (% per unit) from past hours on this m
 - New hook script under `config/claude/` for `Stop` and `SubagentStop`, registered in `claude/settings.json`
 - `SessionStart`: gzip old day files (extend an existing hook or add one)
 - New `bin/claude-usage`
-- On `wait`, the agent pauses by itself (Arlo's decision): it sends a push notification saying why and until when, schedules a wake-up at the reset with the session's scheduling tool, then re-runs `claude-usage` and carries on. The `AGENTS.md` rule states this
-- `claude/AGENTS.md`: replace the `statusline-latest.json` bullet with "run `claude-usage` before sizing work and follow its verdict; if it isn't installed, read the snapshot as before". Linux installs link this file too, cloud sessions currently don't load it
+- If too little is left, the agent pauses by itself (Arlo's decision): it sends a push notification saying why and until when, schedules a wake-up at the reset with the session's scheduling tool, then re-runs `claude-usage` and carries on. The `AGENTS.md` rule states this
+- `claude/AGENTS.md`: replace the `statusline-latest.json` bullet with "run `claude-usage` before sizing work and decide by what it shows; if it isn't installed, read the snapshot as before". Linux installs link this file too, cloud sessions currently don't load it
 - Subagents don't run `claude-usage`: the parent session decides, and subagent usage counts toward the parent's share (my call)
 
 ## Left to the builder
