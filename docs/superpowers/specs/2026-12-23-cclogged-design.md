@@ -85,7 +85,7 @@ A write locks the account's row and numbers its records from the counter. An aut
 **`POST records.php`**
 
 - Body: newline-separated records, at most 500 lines and 1 MB, optionally gzipped
-- A valid line is a JSON object of at most 4 KB with `v` 1, `kind` `turn`, `pct`, `advice` or `upload`, a parsable `ts`, and neither `project` nor `branch`
+- A valid line is a JSON object of at most 4 KB with `v` 1, a `kind` of 1 to 8 lowercase letters, a parsable `ts`, and neither `project` nor `branch`
 - The hash is the SHA-256 of the line as received; a line the account already has is skipped, so resending is harmless
 - Answer: `{"added":N,"known":N,"rejected":[line numbers]}`. One bad line doesn't fail the batch
 

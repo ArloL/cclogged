@@ -143,17 +143,22 @@ class PostTests(ServerCase):
         self.assertEqual(self.post(records([1]), "a1")["added"], 1)
         self.assertEqual(self.post(records([1]), "b1")["added"], 1)
 
-    def test_accepts_every_kind(self):
-        kinds = ["turn", "pct", "advice", "upload"]
+    def test_accepts_kinds_it_does_not_know(self):
+        kinds = ["turn", "pct", "advice", "upload", "x", "eightlet"]
         self.assertEqual(self.post([record(n, kind=kind) for n, kind in enumerate(kinds)]),
-                         {"added": 4, "known": 0, "rejected": []})
+                         {"added": 6, "known": 0, "rejected": []})
+
+    def test_rejects_kinds_that_are_no_short_word(self):
+        kinds = ["", "ninelette", "Turn", "a b", "turn\n", 1, None, ["turn"]]
+        self.assertEqual(self.post([record(n, kind=kind) for n, kind in enumerate(kinds)])["rejected"],
+                         list(range(1, 9)))
 
     def test_rejects_bad_lines_only(self):
         too_long = record(8, pad="")
         too_long = record(8, pad="x" * (4097 - len(too_long)))
         self.assertEqual(len(too_long), 4097)
         self.assertEqual(self.post([
-            record(1), "not JSON", record(3, v=2), record(4, kind="x"), record(5, ts="2026-02-30T10:00:00Z"),
+            record(1), "not JSON", record(3, v=2), record(4, kind="X"), record(5, ts="2026-02-30T10:00:00Z"),
             record(6, project="/p"), record(7, branch=None), too_long, record(9).encode()[:-1] + b', "x": "\xff"}',
             record(10),
         ]), {"added": 2, "known": 0, "rejected": [2, 3, 4, 5, 6, 7, 8, 9]})
