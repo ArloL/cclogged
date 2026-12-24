@@ -116,7 +116,7 @@ Requests carry a `User-Agent` of their own: filters such as Cloudflare's refuse 
 - 2 s timeout, one batch per hook. Unsent lines go next time, so the first runs also upload the history since 21 December
 - After a failure, no attempt for 5 minutes, so an outage doesn't cost 2 s per turn
 - No answer, 502, 503 and 504 were brief in cloud sessions: up to three more attempts, 1 s apart, unless the previous attempt failed too, then a pause of 30 s
-- If a hook's upload still fails that way, one background process per usage directory tries again after 5, 10, 20, 40 and 80 s. An idle session has no next hook: on 2026-12-24 a turn stayed on its VM until someone wrote to the session. The cloud's proxy had answered 502 to 7 of 14 requests that needed a new connection, and to none on an open one
+- If a hook's upload still fails that way, one background process per usage directory tries ten more times within 3 minutes, most of them early. An idle session has no next hook: on 2026-12-24 a turn stayed on its VM until someone wrote to the session. The cloud's proxy had answered 502 to 7 of 14 requests that needed a new connection, and to none on an open one; later to 23 of 34 upload attempts, a repeated one as often as a first. At that rate 4 attempts leave 21% of the uploads behind, 14 about 0.5%
 - Each failed attempt logs an `upload` record: `error`, the reply's first 100 characters (`detail`) and its `Server` header, `ms`, `attempt` (since the last success), `via` (`hook`, `background`, `verdict`). It leaves with the next successful upload.
 - Rejected lines are skipped, not retried
 - Two hooks at once may send the same lines; the hash takes care of it
