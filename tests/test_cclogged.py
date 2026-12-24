@@ -672,6 +672,8 @@ class ServerBase(ReportBase):
         self.url = "http://127.0.0.1:%d" % self.server.server_port
         os.makedirs(self.dir)
         self.configure(self.url)
+        self.env["CLAUDE_USAGE_QUICK_RETRIES"] = "0 0 0"
+        self.env["CLAUDE_USAGE_RETRIES"] = ""
 
     def configure(self, url):
         with open(f"{self.dir}/server.json", "w") as f:
@@ -686,8 +688,9 @@ class ServerBase(ReportBase):
             f.write(json.dumps({"v": 1, "kind": "pct", "ts": iso(NOW), "h5": n}) + "\n")
 
     def sent(self):
-        """The h5 of each uploaded line, per request."""
-        return [[json.loads(l).get("h5") for l in lines] for _, _, lines in self.server.requests]
+        """The h5 of each uploaded line, per request. Leaves out the records of failed uploads."""
+        return [[l.get("h5") for l in map(json.loads, lines) if l.get("kind") != "upload"]
+                for _, _, lines in self.server.requests]
 
 
 class UploadTests(ServerBase):
@@ -791,10 +794,10 @@ class UploadTests(ServerBase):
         self.assertEqual(self.sent(), [[1], [1, 2]])
 
     def test_brief_failure_is_retried_at_once(self):
-        self.server.failures = [502]
+        self.server.failures = [502, 502, 502]
         self.note(1)
         self.hook()
-        self.assertEqual(self.sent(), [[1], [1]])
+        self.assertEqual(self.sent(), [[1]] * 4)
         self.assertNotIn("server:", self.run_cli([]).stdout)
 
     def test_refused_token_is_not_retried_at_once(self):
@@ -804,22 +807,23 @@ class UploadTests(ServerBase):
         self.assertEqual(self.sent(), [[1]])
 
     def test_brief_failure_pauses_for_30_seconds(self):
-        self.server.failures = [502, 503]
+        self.server.failures = [502, 503, 502, 504]
         self.note(1)
         self.hook()
         self.hook(at=NOW + 29)
-        self.assertEqual(self.sent(), [[1], [1]])
+        self.assertEqual(self.sent(), [[1]] * 4)
         self.hook(at=NOW + 30)
-        self.assertEqual(self.sent(), [[1], [1], [1]])
+        self.assertEqual(self.sent(), [[1]] * 5)
 
     def test_outage_costs_one_attempt_after_the_first_hook(self):
         self.server.code = 502
         self.note(1)
         self.hook()
         self.hook(at=NOW + 30)
-        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(len(self.server.requests), 5)
 
     def test_slow_server_stays_within_the_hook_timeout(self):
+        self.env["CLAUDE_USAGE_QUICK_RETRIES"] = "1 1 1"
         self.server.delay = 5
         self.note(1)
         start = time.monotonic()
@@ -891,6 +895,119 @@ class UploadTests(ServerBase):
         self.assertEqual(sorted(os.listdir(self.dir)), [".offsets", "2026-12-20.jsonl"])
 
 
+class FailureRecordTests(ServerBase):
+    """Each failed attempt leaves a record, which the next successful upload takes along."""
+
+    def test_says_what_answered(self):
+        self.server.failures, self.server.answer = [502], b'{"added":1}\n' + b"x" * 200
+        self.note(1)
+        self.hook()
+        record = self.kind("upload")[0]
+        self.assertEqual({k: record.get(k) for k in ("v", "ts", "machine", "session", "error", "attempt", "via")},
+                         {"v": 1, "ts": iso(NOW), "machine": "testmac", "session": "s1", "error": "HTTP 502",
+                          "attempt": 1, "via": "hook"})
+        self.assertTrue(record["server"].startswith("BaseHTTP"), record)
+        self.assertEqual(record["detail"], '{"added":1} ' + "x" * 88)
+        self.assertLess(record["ms"], 2000)
+
+    def test_arrives_with_the_upload_that_succeeds(self):
+        self.server.failures = [502, 503]
+        self.note(1)
+        self.hook()
+        self.assertEqual([(l["error"], l["attempt"]) for l in map(json.loads, self.server.requests[-1][2])
+                          if l["kind"] == "upload"], [("HTTP 502", 1), ("HTTP 503", 2)])
+
+    def test_counts_until_a_success(self):
+        self.server.code = 500
+        self.note(1)
+        self.hook()
+        self.hook(at=NOW + 300)
+        self.server.code = 200
+        self.hook(at=NOW + 600)
+        self.server.code = 500
+        self.note(2)
+        self.hook(at=NOW + 900)
+        self.assertEqual([r["attempt"] for r in self.kind("upload")], [1, 2, 1])
+
+    def test_success_leaves_none(self):
+        self.note(1)
+        self.hook()
+        self.assertEqual(self.kind("upload"), [])
+
+    def test_no_answer(self):
+        self.configure("http://127.0.0.1:1")
+        self.env["CLAUDE_USAGE_QUICK_RETRIES"] = ""
+        self.note(1)
+        self.hook()
+        record = self.kind("upload")[0]
+        self.assertEqual(record["error"], "no answer")
+        self.assertIn("refused", record["detail"])
+        self.assertNotIn("server", record)
+
+    def test_background_and_verdict_say_so(self):
+        self.env["CLAUDE_USAGE_QUICK_RETRIES"], self.env["CLAUDE_USAGE_RETRIES"] = "", "0"
+        self.server.code = 502
+        self.note(1)
+        self.hook()
+        end = time.monotonic() + 5
+        while len(self.kind("upload")) < 2 and time.monotonic() < end:
+            time.sleep(0.02)
+        self.run_cli(["--session", "s2"], env=dict(self.env, CLAUDE_USAGE_NOW=str(NOW + 30)))
+        self.assertEqual([(r["via"], r["session"]) for r in self.kind("upload")],
+                         [("hook", "s1"), ("background", "s1"), ("verdict", "s2")])
+
+
+class BackgroundRetryTests(ServerBase):
+    """An idle session has no next hook to send what is left."""
+
+    def wait_for(self, requests):
+        end = time.monotonic() + 5
+        while len(self.server.requests) < requests and time.monotonic() < end:
+            time.sleep(0.02)
+        time.sleep(0.4)  # one too many would show up
+        self.assertEqual(len(self.server.requests), requests)
+
+    def test_delivers_after_the_hook_has_ended(self):
+        self.env["CLAUDE_USAGE_RETRIES"] = "0.5 0.1 0.1"
+        self.server.failures = [502] * 5
+        self.note(1)
+        self.hook()
+        self.assertEqual(len(self.server.requests), 4, "the hook doesn't wait")
+        self.wait_for(6)
+        self.assertNotIn("server:", self.run_cli([]).stdout)
+
+    def test_sends_what_was_logged_meanwhile(self):
+        self.env["CLAUDE_USAGE_RETRIES"] = "0.5"
+        self.server.failures = [502] * 4
+        self.note(1)
+        self.hook()
+        self.note(2)
+        self.wait_for(5)
+        self.assertEqual(self.sent()[-1], [1, 2])
+
+    def test_gives_up(self):
+        self.env["CLAUDE_USAGE_RETRIES"] = "0.1 0.1"
+        self.server.code = 502
+        self.note(1)
+        self.hook()
+        self.wait_for(6)
+
+    def test_one_at_a_time(self):
+        self.env["CLAUDE_USAGE_RETRIES"] = "1 0.1"
+        self.server.code = 502
+        self.note(1)
+        self.hook()
+        self.hook(at=NOW + 30)
+        self.wait_for(7)
+
+    def test_not_for_a_refused_token(self):
+        self.env["CLAUDE_USAGE_RETRIES"] = "0.1"
+        self.server.code = 401
+        self.note(1)
+        self.hook()
+        self.wait_for(1)
+
+
 class DuringTurnTests(ServerBase):
     """Tool hooks log a turn that is still running."""
 
@@ -929,13 +1046,13 @@ class DuringTurnTests(ServerBase):
         self.assertEqual(len(self.server.requests), 1)
 
     def test_failed_upload_does_not_wait_5_minutes(self):
-        self.server.failures = [502, 502]
+        self.server.failures = [502] * 4
         self.tool()
         os.utime(f"{self.dir}/.offsets/s1", (NOW, NOW))
         self.tool(at=NOW + 30)
-        self.assertEqual([len(lines) for _, _, lines in self.server.requests], [2, 2, 2])
+        self.assertEqual([len(lines) for lines in self.sent()], [2] * 5)
         self.tool(at=NOW + 60)
-        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(len(self.server.requests), 5)
 
     def test_running_foreground_subagent_is_not_flushed(self):
         subs = f"{self.t}/s1/subagents"
