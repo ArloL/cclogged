@@ -4,17 +4,17 @@ Logs what Claude Code uses of an account's 5-hour and 7-day limits, and tells ag
 
 ```
 $ cclogged
-5h  15% used, 85 points left, resets Fri 01:40 (2h40m)
-    pace: 9.8%/h last 10 min, 7.6%/h last 60 min (this session 1.5, others here 1.3, elsewhere 4.9)
-7d  71% used, 29 points left, resets Sun 07:00 (56h00m)
-    pace: 1.1%/h last 24 h (this session 0, others here 0.6, elsewhere 0.5), 134% at the reset
-          0.6%/h since the last reset, 107% at the reset
-one Opus subagent: typically at least 1.2 points of 5h, 1 in 10 over 2.4 (39 measured)
+5h 15% used, resets Fri 01:40 (2h39m) | 9.1%/h (10m), 7%/h (60m) ~ 1.7 this session + 1.1 others here + 4.2 elsewhere
+7d 71% used, resets Sun 07:00 (55h59m) | 1.1%/h (24h) -> 134%, 0.6%/h (since reset) -> 106%
+subagent, 5h: opus >=1.2pt, p90 2.4pt (n=39)
 ```
 
-- **this session**: the one that asks, with its subagents
-- **others here**: other sessions on this machine, on the same account
-- **elsewhere**: the rest, such as other machines, cloud sessions and claude.ai
+- `%/h (10m)`: the pace over the last 10 minutes
+- `-> 134%`: where that pace leads by the reset
+- `~ … + …`: who used the last 60 minutes. **This session** includes its subagents, **others here** are other sessions on this machine and account, **elsewhere** is the rest, such as other machines, cloud sessions and claude.ai
+- `>=1.2pt, p90 2.4pt`: what one subagent used, in points (1% of the limit): the median, and what 1 in 10 exceeded. Models under half a point are left out
+
+`--json` has more, such as who used the 7-day limit.
 
 The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. The cost covers the last 8 days and needs five subagents of a model.
 
