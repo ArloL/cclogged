@@ -327,7 +327,7 @@ class ReportTests(ReportBase):
         self.pct(0, 9, NOW + 4 * H, 20, NOW + 5 * D)
         h5 = self.report()["windows"]["h5"]
         self.assertEqual(["burn_10m" in h5, "burn_60m" in h5], [False, False])
-        self.assertEqual(self.text()[0], "5h 9% used, resets 22:06 (4h00m)")
+        self.assertEqual(self.text()[0], "5h 9% used, resets in 4h00m (22:06)")
 
     def test_no_reading_since_the_reset(self):
         self.pct(-600, 50, NOW - 60, 20, NOW + 5 * D)
@@ -346,8 +346,8 @@ class ReportTests(ReportBase):
     def test_text(self):
         self.split()
         self.assertEqual(self.text(), [
-            "5h 22% used, resets 21:06 (3h00m) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
-            "7d 20% used, resets Fri 18:06 (120h00m) | 0.4%/h (since reset) -> 70%"])
+            "5h 22% used, resets in 3h00m (21:06) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
+            "7d 20% used, resets in 5d0h (Fri 18:06) | 0.4%/h (since reset) -> 70%"])
 
     def test_advice_keeps_the_numbers(self):
         self.split()
@@ -374,7 +374,7 @@ class ReportTests(ReportBase):
     def test_7d_text_shows_both_paces(self):
         self.busy_day()
         self.assertEqual(self.text()[-1],
-                         "7d 32% used, resets Thu 18:06 (96h00m) | 0.5%/h (24h) -> 80%, 0.4%/h (since reset) -> 75%")
+                         "7d 32% used, resets in 4d0h (Thu 18:06) | 0.5%/h (24h) -> 80%, 0.4%/h (since reset) -> 75%")
 
     def test_7d_without_older_readings(self):
         self.pct(0, 7, NOW + 4 * H, 24, NOW + 5 * D)
@@ -534,10 +534,10 @@ class ReportTests(ReportBase):
         self.assertEqual(self.kind("turn") and [t for t in self.kind("turn") if t["session"] == "s1"], [],
                          "tail is read, not logged")
 
-    def test_text_shows_weekday_for_tomorrow(self):
+    def test_text_shows_no_weekday_within_a_day(self):
         self.pct(0, 22, NOW + 8 * H, 20, NOW + 5 * D)
         p = self.run_cli(["--session", "s1"], env=dict(self.env, TZ="UTC"))
-        self.assertIn("resets Mon 02:06", p.stdout)
+        self.assertIn("5h 22% used, resets in 8h00m (02:06)", p.stdout)
 
 
 

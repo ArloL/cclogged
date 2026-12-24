@@ -813,6 +813,12 @@ def format_text(report):
         same_day = time.localtime(t)[:3] == time.localtime(t_now)[:3]
         return time.strftime("%H:%M" if same_day else "%a %H:%M", time.localtime(t))
 
+    def until(t):
+        left = t - t_now
+        if left < DAY:
+            return "%dh%02dm (%s)" % (left // HOUR, left % HOUR // 60, time.strftime("%H:%M", time.localtime(t)))
+        return "%dd%dh (%s)" % (left // DAY, left % DAY // HOUR, time.strftime("%a %H:%M", time.localtime(t)))
+
     def num(x):
         return ("%.1f" % x).rstrip("0").rstrip(".")
 
@@ -839,8 +845,7 @@ def format_text(report):
         else:
             s = num(w["pct"]) + "% used"
             if "resets" in w:
-                left = (w["resets"] - t_now) // 60
-                s += ", resets %s (%dh%02dm)" % (when(w["resets"]), left // 60, left % 60)
+                s += ", resets in " + until(w["resets"])
             if paces(name, w):
                 s += " | " + paces(name, w)
         out.append(label + " " + s)

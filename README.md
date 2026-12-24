@@ -4,8 +4,8 @@ Logs what Claude Code uses of an account's 5-hour and 7-day limits, and tells ag
 
 ```
 $ cclogged
-5h 15% used, resets Fri 01:40 (2h39m) | 9.1%/h (10m), 7%/h (60m) ~ 1.7 this session + 1.1 others here + 4.2 elsewhere
-7d 71% used, resets Sun 07:00 (55h59m) | 1.1%/h (24h) -> 134%, 0.6%/h (since reset) -> 106%
+5h 15% used, resets in 2h39m (01:40) | 9.1%/h (10m), 7%/h (60m) ~ 1.7 this session + 1.1 others here + 4.2 elsewhere
+7d 71% used, resets in 2d7h (Sun 07:00) | 1.1%/h (24h) -> 134%, 0.6%/h (since reset) -> 106%
 subagent, 5h: opus >=1.2pt, p90 2.4pt (n=39)
 ```
 
