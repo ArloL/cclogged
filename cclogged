@@ -40,6 +40,9 @@ PCT_HEARTBEAT = 600
 # Reserve per second until reset: 1% per hour (5h), 1.5% per day (7d)
 WINDOWS = {"h5": ("h5_resets", 1 / HOUR), "d7": ("d7_resets", 1.5 / DAY)}
 LABELS = {"h5": "5h", "d7": "7d"}
+# A 7d % this many points lower can be a reset used early
+EARLY_RESET_DROP = 10
+
 # A 7d "slow down" gives way when the 5h window resets within the hour, unless 7d is this close to its
 # cap: a whole 5h window is about 12 points of 7d
 D7_MARGIN = 15
@@ -635,20 +638,31 @@ def units_between(turn, a, b):
 
 
 class Series:
-    """Samples of one window within one reset period; pct never falls there, so stale low renders are ignored."""
+    """Samples of one window. Within a reset period pct never falls, so stale low renders are ignored.
+
+    A reset used early zeroes the 7d pct but keeps its reset time. A much lower 7d pct is one if it comes
+    with a later 5h window than any before: a stale render would show an old one.
+    """
 
     def __init__(self, samples, key):
         self.times = [s["t"] for s in samples]
         self.resets = [s["resets"] for s in samples]
         self.values, top, prev = [], None, None
-        for s in samples:
-            top = s[key] if top is None or s["resets"] != prev else max(top, s[key])
+        self.start = 0  # of the current reset period
+        self.early = False  # whether that began with a reset used early
+        newest = since = 0  # 5h windows, by reset time: the latest seen, the one of the early reset
+        for i, s in enumerate(samples):
+            h5 = s.get("h5_resets")
+            h5 = h5 if isinstance(h5, (int, float)) else 0
+            if top is None or s["resets"] != prev:
+                top, self.start, self.early, newest, since = s[key], i, False, 0, 0
+            elif key == "d7" and h5 > newest > 0 and top - s[key] >= EARLY_RESET_DROP:
+                top, self.start, self.early, since = s[key], i, True, h5
+            elif h5 >= since:
+                top = max(top, s[key])
+            newest = max(newest, h5)
             prev = s["resets"]
             self.values.append(top)
-        # Start of the current reset period
-        self.start = len(samples) - 1
-        while self.start > 0 and self.resets[self.start - 1] == self.resets[-1]:
-            self.start -= 1
 
     def at(self, t):
         """Index of the latest sample at or before t, or None."""
@@ -751,7 +765,8 @@ def window(key, rkey, per_s, pcts, turns, t_now, session):
     if key == "d7":
         span = DAY
         i = series.at(t_now - DAY)
-        rate = burn(DAY) if i is not None and i >= series.start else pct * HOUR / max(7 * DAY - left, DAY)
+        began = series.times[series.start] if series.early else resets - 7 * DAY
+        rate = burn(DAY) if i is not None and i >= series.start else pct * HOUR / max(t_now - began, DAY)
     cap = 100 - per_s * left
     projected = pct + rate * left / HOUR if rate is not None else None
     # Percentages come in whole points. With less than an hour of readings, one point more or less moves

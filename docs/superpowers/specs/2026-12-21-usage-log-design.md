@@ -53,7 +53,7 @@ Every line: `{"v":1,"kind":...,"ts":<ISO-8601 UTC>,"machine":<short hostname>}` 
 
 ### `pct` (from the status line)
 
-Written when 5h%, 7d% or a reset time differs from the last `pct` line written on this machine, and as a heartbeat every 10 min while unchanged, so gaps in observation show (state in `usage/.last-pct`). Two sessions racing may both write; readers take a running maximum within a reset period, which also ignores stale renders.
+Written when 5h%, 7d% or a reset time differs from the last `pct` line written on this machine, and as a heartbeat every 10 min while unchanged, so gaps in observation show (state in `usage/.last-pct`). Two sessions racing may both write; readers take a running maximum within a reset period, which also ignores stale renders. A reset used early zeroes the 7d% but keeps its reset time; readers take a 7d% at least 10 points lower as one when it comes with a newer 5h window, which a stale render can't have.
 
 | Field | Source |
 |---|---|

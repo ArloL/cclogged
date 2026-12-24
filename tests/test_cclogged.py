@@ -480,6 +480,34 @@ class ReportTests(ReportBase):
         self.pct(0, 20, NOW + 4 * H, 20, NOW + 5 * D)
         self.assertEqual(self.report()["windows"]["h5"]["pct"], 60)
 
+    def early_reset(self):
+        """The 7d % falls to 0 and a new 5h window starts, but the 7d reset time stays."""
+        self.pct(-3 * H, 47, NOW + H, 98, NOW + 4 * D)
+        self.pct(-2 * H, 1, NOW + 3 * H, 0, NOW + 4 * D)
+
+    def test_early_7d_reset(self):
+        self.early_reset()
+        self.pct(0, 28, NOW + 3 * H, 6, NOW + 4 * D)
+        d7 = self.report()["windows"]["d7"]
+        self.assertEqual([d7["pct"], d7["burn"], d7["verdict"]], [6, 0.25, "go"])
+
+    def test_stale_render_after_early_7d_reset(self):
+        self.early_reset()
+        self.pct(-H, 28, NOW + 3 * H, 6, NOW + 4 * D)
+        self.pct(-600, 47, NOW + H, 98, NOW + 4 * D)
+        self.pct(0, 28, NOW + 3 * H, 6, NOW + 4 * D)
+        self.assertEqual(self.report()["windows"]["d7"]["pct"], 6)
+
+    def test_low_7d_render_from_the_same_5h_window_is_stale(self):
+        self.pct(-H, 47, NOW + 3 * H, 60, NOW + 4 * D)
+        self.pct(0, 10, NOW + 3 * H, 40, NOW + 4 * D)
+        self.assertEqual(self.report()["windows"]["d7"]["pct"], 60)
+
+    def test_small_7d_drop_is_no_reset(self):
+        self.pct(-H, 47, NOW - 1800, 60, NOW + 4 * D)
+        self.pct(0, 1, NOW + 4 * H, 58, NOW + 4 * D)
+        self.assertEqual(self.report()["windows"]["d7"]["pct"], 60)
+
     def test_self_spreads_long_turn(self):
         self.history()
         self.turn(0, "s1", "claude-opus-5-5", 3000, 0, t0_off=-2 * H)
