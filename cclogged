@@ -799,10 +799,11 @@ def advice(report):
     })
 
 
-# The pace lines of each window: field, label, the projection it gives
-PACES = {"h5": [[("burn_10m", "last 10 min", None), ("burn_60m", "last 60 min", None)]],
-         "d7": [[("burn_24h", "last 24 h", "projected_24h")],
-                [("burn_since_reset", "since the last reset", "projected_since_reset")]]}
+# The paces of each window: field, label, the projection it gives
+PACES = {"h5": [("burn_10m", "10m", None), ("burn_60m", "60m", None)],
+         "d7": [("burn_24h", "24h", "projected_24h"), ("burn_since_reset", "since reset", "projected_since_reset")]}
+# The text leaves out subagents that cost less than this, in points of 5h
+CHEAP_SUBAGENT = 0.5
 
 
 def format_text(report):
@@ -815,40 +816,38 @@ def format_text(report):
     def num(x):
         return ("%.1f" % x).rstrip("0").rstrip(".")
 
-    def pace_lines(name, w):
-        split = None
-        if w.get("elsewhere_per_h") is not None:
-            split = " (this session %s, others here %s, elsewhere %s)" % tuple(
+    def paces(name, w):
+        out = []
+        for key, label, projected in PACES[name]:
+            if key in w:
+                out.append("%s%%/h (%s)" % (num(w[key]), label))
+                if projected in w:
+                    out[-1] += " -> %.0f%%" % w[projected]
+        s = ", ".join(out)
+        if name == "h5" and "elsewhere_per_h" in w:
+            s += " ~ %s this session + %s others here + %s elsewhere" % tuple(
                 num(w[k]) for k in ("self_per_h", "machine_per_h", "elsewhere_per_h"))
-        lines = []
-        for paces in PACES[name]:
-            shown = [(w[k], label, w.get(projected)) for k, label, projected in paces if k in w]
-            if not shown:
-                continue
-            s = ", ".join("%s%%/h %s" % (num(x), label) for x, label, _ in shown)
-            if split and not lines:
-                s += split
-            if shown[-1][2] is not None:
-                s += ", %.0f%% at the reset" % shown[-1][2]
-            lines.append(("          " if lines else "    pace: ") + s)
-        return lines
+        return s
 
     out = []
     for name, label in LABELS.items():
         w = report["windows"][name]
         if "last_reset" in w:
-            out.append("%s  no reading since the reset at %s" % (label, when(w["last_reset"])))
+            s = "no reading since the reset at " + when(w["last_reset"])
         elif "pct" not in w:
-            out.append(label + "  no limit data")
+            s = "no limit data"
         else:
-            s = "%s  %s%% used, %s points left" % (label, num(w["pct"]), num(w["points_left"]))
+            s = num(w["pct"]) + "% used"
             if "resets" in w:
                 left = (w["resets"] - t_now) // 60
                 s += ", resets %s (%dh%02dm)" % (when(w["resets"]), left // 60, left % 60)
-            out += [s] + pace_lines(name, w)
-    for name, cost in report.get("subagents", {}).items():
-        out.append("one %s subagent: typically at least %s points of 5h, 1 in 10 over %s (%d measured)" % (
-            name.capitalize(), num(cost["median"]), num(cost["p90"]), cost["n"]))
+            if paces(name, w):
+                s += " | " + paces(name, w)
+        out.append(label + " " + s)
+    costs = ["%s >=%spt, p90 %spt (n=%d)" % (name, num(c["median"]), num(c["p90"]), c["n"])
+             for name, c in report.get("subagents", {}).items() if c["p90"] >= CHEAP_SUBAGENT]
+    if costs:
+        out.append("subagent, 5h: " + ", ".join(costs))
     if report.get("server"):
         reached = report["server"].get("reached")
         out.append("server: %s, %s" % (report["server"]["error"],

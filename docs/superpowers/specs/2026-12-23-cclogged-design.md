@@ -139,7 +139,7 @@ A session can continue on a machine that has its transcript but not its read pos
 - Output:
 
 ```
-    pace: 5%/h last 10 min, 7%/h last 60 min (this session 2.8, others here 2.9, other machines 0.9, unexplained 0.4)
+5h 26% used, … | 5%/h (10m), 7%/h (60m) ~ 2.8 this session + 2.9 others here + 0.9 other machines + 0.4 unexplained
 ```
 
 - `advice` records both new values. "Others here" keeps its meaning

@@ -327,16 +327,16 @@ class ReportTests(ReportBase):
         self.pct(0, 9, NOW + 4 * H, 20, NOW + 5 * D)
         h5 = self.report()["windows"]["h5"]
         self.assertEqual(["burn_10m" in h5, "burn_60m" in h5], [False, False])
-        self.assertFalse([l for l in self.text()[:2] if "pace" in l and "10 min" in l])
+        self.assertEqual(self.text()[0], "5h 9% used, resets 22:06 (4h00m)")
 
     def test_no_reading_since_the_reset(self):
         self.pct(-600, 50, NOW - 60, 20, NOW + 5 * D)
         self.assertEqual(self.report()["windows"]["h5"], {"last_reset": NOW - 60})
-        self.assertEqual(self.text()[0], "5h  no reading since the reset at 18:05")
+        self.assertEqual(self.text()[0], "5h no reading since the reset at 18:05")
 
     def test_no_data(self):
         self.assertEqual(self.report()["windows"], {"h5": {}, "d7": {}})
-        self.assertEqual(self.text(), ["5h  no limit data", "7d  no limit data"])
+        self.assertEqual(self.text(), ["5h no limit data", "7d no limit data"])
 
     def test_one_window_missing(self):
         self.write({"v": 1, "kind": "pct", "ts": iso(NOW), "machine": "testmac", "d7": 20, "d7_resets": NOW + 5 * D})
@@ -346,10 +346,8 @@ class ReportTests(ReportBase):
     def test_text(self):
         self.split()
         self.assertEqual(self.text(), [
-            "5h  22% used, 78 points left, resets 21:06 (3h00m)",
-            "    pace: 6%/h last 10 min, 6%/h last 60 min (this session 2, others here 3, elsewhere 1)",
-            "7d  20% used, 80 points left, resets Fri 18:06 (120h00m)",
-            "    pace: 0.4%/h since the last reset (this session 0, others here 0, elsewhere 0.4), 70% at the reset"])
+            "5h 22% used, resets 21:06 (3h00m) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
+            "7d 20% used, resets Fri 18:06 (120h00m) | 0.4%/h (since reset) -> 70%"])
 
     def test_advice_keeps_the_numbers(self):
         self.split()
@@ -375,9 +373,8 @@ class ReportTests(ReportBase):
 
     def test_7d_text_shows_both_paces(self):
         self.busy_day()
-        self.assertEqual(self.text()[-2:], [
-            "    pace: 0.5%/h last 24 h (this session 0, others here 0, elsewhere 0.5), 80% at the reset",
-            "          0.4%/h since the last reset, 75% at the reset"])
+        self.assertEqual(self.text()[-1],
+                         "7d 32% used, resets Thu 18:06 (96h00m) | 0.5%/h (24h) -> 80%, 0.4%/h (since reset) -> 75%")
 
     def test_7d_without_older_readings(self):
         self.pct(0, 7, NOW + 4 * H, 24, NOW + 5 * D)
@@ -388,7 +385,7 @@ class ReportTests(ReportBase):
         self.pct(0, 7, NOW + 4 * H, 6, NOW + 7 * D - 2 * H)
         d7 = self.report()["windows"]["d7"]
         self.assertEqual([d7["burn_since_reset"], "projected_since_reset" in d7], [3, False])
-        self.assertNotIn("at the reset", self.text()[-1])
+        self.assertNotIn("->", self.text()[-1])
 
     def agent(self, name, model, tokens, off=-2 * H):
         self.write({"v": 1, "kind": "turn", "ts": iso(NOW + off), "t0": iso(NOW + off), "machine": "testmac",
@@ -400,7 +397,7 @@ class ReportTests(ReportBase):
             self.agent(f"a{i}", "claude-opus-5-5", (i + 1) * 100000)
         self.agent("a0", "claude-opus-5-5", 100000)  # continued: still one agent
         self.assertEqual(self.report()["subagents"], {"opus": {"n": 10, "median": 3.5, "p90": 6.3}})
-        self.assertEqual(self.text()[-1], "one Opus subagent: typically at least 3.5 points of 5h, 1 in 10 over 6.3 (10 measured)")
+        self.assertEqual(self.text()[-1], "subagent, 5h: opus >=3.5pt, p90 6.3pt (n=10)")
 
     def test_cost_of_a_subagent_by_model(self):
         self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
@@ -409,6 +406,13 @@ class ReportTests(ReportBase):
             self.agent(f"h{i}", "claude-haiku-5-5", 100000)
         r = self.report()["subagents"]
         self.assertEqual([r["opus"]["median"], r["haiku"]["median"]], [0.7, 0.14])
+
+    def test_text_leaves_out_cheap_subagents(self):
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
+        for i in range(5):
+            self.agent(f"o{i}", "claude-opus-5-5", 100000)
+            self.agent(f"h{i}", "claude-haiku-5-5", 100000)
+        self.assertEqual(self.text()[-1], "subagent, 5h: opus >=0.7pt, p90 0.7pt (n=5)")
 
     def test_cost_needs_five_subagents(self):
         self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
