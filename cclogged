@@ -66,8 +66,9 @@ BRIEF_PAUSE = 30
 # Seconds before each further attempt in a hook, and how long new ones may start: hooks have 10 s
 QUICK_RETRIES = "1 1 1"
 QUICK_RETRIES_END = 5
-# Seconds before each attempt in the background, as an idle session has no next hook
-BACKGROUND_RETRIES = "5 10 20 40 80"
+# Seconds before each attempt in the background, as an idle session has no next hook. So many because
+# in a cloud session 23 of 34 attempts failed, independently of each other
+BACKGROUND_RETRIES = "2 2 3 3 5 5 10 20 40 80"
 # PostToolUse logs a running turn this often
 TURN_HEARTBEAT = 300
 
