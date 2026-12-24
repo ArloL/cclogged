@@ -298,88 +298,143 @@ class ReportBase(Base):
 
 
 class ReportTests(ReportBase):
-    def test_go_under_cap(self):
-        self.pct(-H, 20, NOW + 4 * H, 20, NOW + 5 * D)
-        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
-        r = self.report()
-        h5, d7 = r["windows"]["h5"], r["windows"]["d7"]
-        self.assertEqual([r["verdict"], h5["burn_60m"], h5["burn_30m"], h5["cap"], d7["cap"]], ["go", 2, 2, 96, 92.5])
+    def text(self):
+        p = self.run_cli(["--session", "s1"], env=dict(self.env, TZ="UTC"))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return p.stdout.splitlines()
 
-    def test_slow_down(self):
+    def test_points_left(self):
+        self.pct(0, 91, NOW + 4 * H, 59, NOW + 5 * D)
+        w = self.report()["windows"]
+        self.assertEqual([w["h5"]["points_left"], w["d7"]["points_left"]], [9, 41])
+
+    def test_gives_no_verdict(self):
+        self.pct(0, 99, NOW + 4 * H, 99, NOW + 5 * D)
+        r = self.report()
+        self.assertEqual({"verdict", "until", "limited_by", "use_5h"} & set(r), set())
+        self.assertEqual({"verdict", "until", "cap"} & set(r["windows"]["h5"]), set())
+        self.assertNotIn("verdict", self.kind("advice")[-1])
+
+    def test_burst_shows_in_the_short_pace(self):
         self.pct(-H, 40, NOW + 3 * H, 20, NOW + 5 * D)
-        self.pct(0, 60, NOW + 3 * H, 20, NOW + 5 * D)
-        r = self.report()
-        self.assertEqual([r["verdict"], r["windows"]["h5"]["projected"]], ["slow down", 120])
+        self.pct(-600, 41, NOW + 3 * H, 20, NOW + 5 * D)
+        self.pct(0, 50, NOW + 3 * H, 20, NOW + 5 * D)
+        h5 = self.report()["windows"]["h5"]
+        self.assertEqual([h5["burn_10m"], h5["burn_60m"]], [54, 10])
 
-    def early(self, before, after, left=int(4.55 * H)):
-        """Only 25 minutes of readings since the 5h reset."""
-        self.pct(-1500, before, NOW + left, 20, NOW + 5 * D)
-        self.pct(0, after, NOW + left, 20, NOW + 5 * D)
-        r = self.report()
-        return r["windows"]["h5"], r["verdict"]
+    def test_no_pace_from_less_than_10_minutes(self):
+        self.pct(-300, 1, NOW + 4 * H, 20, NOW + 5 * D)
+        self.pct(0, 9, NOW + 4 * H, 20, NOW + 5 * D)
+        h5 = self.report()["windows"]["h5"]
+        self.assertEqual(["burn_10m" in h5, "burn_60m" in h5], [False, False])
+        self.assertFalse([l for l in self.text()[:2] if "pace" in l and "10 min" in l])
 
-    def test_early_projection_within_a_point_of_the_cap(self):
-        h5, verdict = self.early(1, 9)
-        self.assertEqual([h5["projected"], h5["cap"], h5["margin"], verdict], [96.36, 95.45, 10.92, "go"])
+    def test_no_reading_since_the_reset(self):
+        self.pct(-600, 50, NOW - 60, 20, NOW + 5 * D)
+        self.assertEqual(self.report()["windows"]["h5"], {"last_reset": NOW - 60})
+        self.assertEqual(self.text()[0], "5h  no reading since the reset at 18:05")
 
-    def test_early_projection_well_over_the_cap(self):
-        self.assertEqual(self.early(1, 15)[1], "slow down")
+    def test_no_data(self):
+        self.assertEqual(self.report()["windows"], {"h5": {}, "d7": {}})
+        self.assertEqual(self.text(), ["5h  no limit data", "7d  no limit data"])
 
-    def test_early_wait_has_no_margin(self):
-        self.assertEqual(self.early(80, 90)[1], "wait")
+    def test_one_window_missing(self):
+        self.write({"v": 1, "kind": "pct", "ts": iso(NOW), "machine": "testmac", "d7": 20, "d7_resets": NOW + 5 * D})
+        w = self.report()["windows"]
+        self.assertEqual([w["h5"], w["d7"]["pct"]], [{}, 20])
 
-    def test_no_margin_after_an_hour_of_readings(self):
-        self.pct(-H, 10, NOW + 4 * H, 20, NOW + 5 * D)
-        self.pct(0, 28, NOW + 4 * H, 20, NOW + 5 * D)
-        r = self.report()
-        h5 = r["windows"]["h5"]
-        self.assertEqual([h5["projected"], h5["cap"], "margin" in h5, r["verdict"]], [100, 96, False, "slow down"])
+    def test_text(self):
+        self.split()
+        self.assertEqual(self.text(), [
+            "5h  22% used, 78 points left, resets 21:06 (3h00m)",
+            "    pace: 6%/h last 10 min, 6%/h last 60 min (this session 2, others here 3, elsewhere 1)",
+            "7d  20% used, 80 points left, resets Fri 18:06 (120h00m)",
+            "    pace: 0.4%/h since the last reset (this session 0, others here 0, elsewhere 0.4), 70% at the reset"])
 
-    def test_wait_soon(self):
-        self.pct(-H, 80, NOW + 2 * H, 20, NOW + 5 * D)
-        self.pct(0, 95, NOW + 2 * H, 20, NOW + 5 * D)
-        r = self.report()
-        self.assertEqual([r["verdict"], r["until"]], ["wait", NOW + 1800])
+    def test_advice_keeps_the_numbers(self):
+        self.split()
+        w = self.report()["windows"]
+        a = self.kind("advice")[-1]
+        self.assertEqual([a[k] for k in ("session", "h5", "d7", "burn_h5", "burn_h5_10m", "machine_h5", "elsewhere_h5")],
+                         ["s1", 22, 20, 6, 6, 3, 1])
+        self.assertEqual([a["burn_d7"], a["machine_d7"], a["elsewhere_d7"], a["projected_d7_since_reset"]],
+                         [w["d7"][k] for k in ("burn_since_reset", "machine_per_h", "elsewhere_per_h",
+                                               "projected_since_reset")])
 
-    def test_wait_cap_catches_up(self):
-        self.pct(0, 10, NOW + 3 * H, 96, NOW + 3 * D)
+    def busy_day(self):
+        """20 points in the first 48 h, 12 in the last 24."""
+        self.pct(-D, 5, NOW - 20 * H, 20, NOW + 4 * D)
+        self.pct(-H, 5, NOW + 4 * H, 28, NOW + 4 * D)
+        self.pct(0, 7, NOW + 4 * H, 32, NOW + 4 * D)
+
+    def test_7d_projects_both_paces(self):
+        self.busy_day()
         d7 = self.report()["windows"]["d7"]
-        self.assertEqual([d7["verdict"], d7["cap"], d7["until"]], ["wait", 95.5, NOW + D])
+        self.assertEqual([d7["burn_24h"], d7["projected_24h"]], [0.5, 80])
+        self.assertEqual([d7["burn_since_reset"], d7["projected_since_reset"]], [0.44, 74.67])
 
-    def test_d7_wait_beats_h5_go(self):
-        self.pct(-H, 8, NOW + 3 * H, 96, NOW + 3 * D)
-        self.pct(0, 10, NOW + 3 * H, 96, NOW + 3 * D)
-        r = self.report()
-        self.assertEqual([r["windows"]["h5"]["verdict"], r["verdict"], r["until"]], ["go", "wait", NOW + D])
+    def test_7d_text_shows_both_paces(self):
+        self.busy_day()
+        self.assertEqual(self.text()[-2:], [
+            "    pace: 0.5%/h last 24 h (this session 0, others here 0, elsewhere 0.5), 80% at the reset",
+            "          0.4%/h since the last reset, 75% at the reset"])
+
+    def test_7d_without_older_readings(self):
+        self.pct(0, 7, NOW + 4 * H, 24, NOW + 5 * D)
+        d7 = self.report()["windows"]["d7"]
+        self.assertEqual(["burn_24h" in d7, d7["burn_since_reset"], d7["projected_since_reset"]], [False, 0.5, 84])
+
+    def test_7d_projects_nothing_on_the_first_day(self):
+        self.pct(0, 7, NOW + 4 * H, 6, NOW + 7 * D - 2 * H)
+        d7 = self.report()["windows"]["d7"]
+        self.assertEqual([d7["burn_since_reset"], "projected_since_reset" in d7], [3, False])
+        self.assertNotIn("at the reset", self.text()[-1])
+
+    def agent(self, name, model, tokens, off=-2 * H):
+        self.write({"v": 1, "kind": "turn", "ts": iso(NOW + off), "t0": iso(NOW + off), "machine": "testmac",
+                    "session": "other", "agent": name, "agent_type": "general-purpose", "model": model, "in": tokens})
+
+    def test_cost_of_a_subagent(self):
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
+        for i in range(10):
+            self.agent(f"a{i}", "claude-opus-5-5", (i + 1) * 100000)
+        self.agent("a0", "claude-opus-5-5", 100000)  # continued: still one agent
+        self.assertEqual(self.report()["subagents"], {"opus": {"n": 10, "median": 3.5, "p90": 6.3}})
+        self.assertEqual(self.text()[-1], "one Opus subagent: typically at least 3.5 points of 5h, 1 in 10 over 6.3 (10 measured)")
+
+    def test_cost_of_a_subagent_by_model(self):
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
+        for i in range(5):
+            self.agent(f"o{i}", "claude-opus-5-5", 100000)
+            self.agent(f"h{i}", "claude-haiku-5-5", 100000)
+        r = self.report()["subagents"]
+        self.assertEqual([r["opus"]["median"], r["haiku"]["median"]], [0.7, 0.14])
+
+    def test_cost_needs_five_subagents(self):
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
+        for i in range(4):
+            self.agent(f"a{i}", "claude-opus-5-5", 100000)
+        self.assertNotIn("subagents", self.report())
+
+    def test_advice_keeps_the_cost(self):
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
+        for i in range(5):
+            self.agent(f"a{i}", "claude-opus-5-5", 100000)
+        self.report()
+        self.assertEqual(self.kind("advice")[-1]["subagents"], {"opus": {"n": 5, "median": 0.7, "p90": 0.7}})
 
     def test_reset_in_span(self):
         self.pct(-3000, 80, NOW - 600, 20, NOW + 5 * D)
         self.pct(-1200, 3, NOW + 4 * H, 20, NOW + 5 * D)
         self.pct(0, 5, NOW + 4 * H, 20, NOW + 5 * D)
         h5 = self.report()["windows"]["h5"]
-        self.assertEqual([h5["burn_30m"], h5["burn_60m"]], [6, 6])
-
-    def test_window_past_reset(self):
-        self.pct(-600, 50, NOW - 60, 20, NOW + 5 * D)
-        h5 = self.report()["windows"]["h5"]
-        self.assertEqual([h5["pct"], h5["verdict"], "resets" in h5], [0, "go", False])
-
-    def test_no_data(self):
-        r = self.report()
-        self.assertEqual([r["verdict"], "k" in r], ["unknown", False])
-        p = self.run_cli([])
-        self.assertEqual((p.returncode, p.stdout.splitlines()[-1]), (0, "verdict: unknown"), p.stderr)
-
-    def test_one_window_missing_uses_the_other(self):
-        self.write({"v": 1, "kind": "pct", "ts": iso(NOW), "machine": "testmac", "d7": 20, "d7_resets": NOW + 5 * D})
-        r = self.report()
-        self.assertEqual([r["windows"]["h5"]["verdict"], r["verdict"]], ["unknown", "go"])
+        self.assertEqual([h5["burn_10m"], h5["burn_60m"]], [6, 6])
 
     def test_default_k_without_history(self):
         self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
         self.turn(-300, "s1", "claude-opus-5-5", 1000000, 0)
         w = self.report()["windows"]
-        self.assertEqual([w["h5"]["self_per_h"], w["d7"]["self_per_h"]], [7, 0.04], "7d over 24 h")
+        self.assertEqual([w["h5"]["self_per_h"], w["d7"]["self_per_h"]], [7, 0.02], "7d since its reset, 48 h ago")
 
     def test_self_share(self):
         r5, start = NOW + 3 * H, 1797789600 - 6 * H  # 12:00Z
@@ -405,67 +460,17 @@ class ReportTests(ReportBase):
     def test_splits_burn_by_origin(self):
         self.split()
         h5 = self.report()["windows"]["h5"]
-        self.assertEqual([h5[k] for k in ["burn", "self_per_h", "machine_per_h", "elsewhere_per_h"]], [6, 2, 3, 1])
+        self.assertEqual([h5[k] for k in ["burn_60m", "self_per_h", "machine_per_h", "elsewhere_per_h"]], [6, 2, 3, 1])
 
     def test_elsewhere_is_never_negative(self):
         self.split()
         self.turn(-300, "s2", "claude-opus-5-5", 9000, 0)
         self.assertEqual(self.report()["windows"]["h5"]["elsewhere_per_h"], 0)
 
-    def test_text_shows_split(self):
-        self.split()
-        self.assertIn("burn 6%/h  you 2%/h  this machine 3%/h  elsewhere 1%/h",
-                      self.run_cli(["--session", "s1"]).stdout.splitlines()[0])
-
-    def test_advice_keeps_split(self):
-        self.split()
-        d7 = self.report()["windows"]["d7"]
-        a = self.kind("advice")[-1]
-        self.assertEqual([a["machine_h5"], a["elsewhere_h5"]], [3, 1])
-        self.assertEqual([a["machine_d7"], a["elsewhere_d7"]], [d7["machine_per_h"], d7["elsewhere_per_h"]])
-
-    def test_d7_burn_covers_24_hours(self):
-        self.pct(-D, 5, NOW - 20 * H, 20, NOW + 4 * D)
-        self.pct(-H, 5, NOW + 4 * H, 28, NOW + 4 * D)
-        self.pct(0, 7, NOW + 4 * H, 32, NOW + 4 * D)
-        d7 = self.report()["windows"]["d7"]
-        self.assertEqual([d7["burn"], d7["projected"], d7["verdict"]], [0.5, 80, "go"])
-
-    def test_d7_burn_since_reset_without_older_readings(self):
-        self.pct(0, 7, NOW + 4 * H, 24, NOW + 5 * D)
-        d7 = self.report()["windows"]["d7"]
-        self.assertEqual([d7["burn"], d7["projected"]], [0.5, 84])
-
-    def test_d7_burn_spreads_the_first_day(self):
-        self.pct(0, 7, NOW + 4 * H, 6, NOW + 7 * D - 2 * H)
-        self.assertEqual(self.report()["windows"]["d7"]["burn"], 0.25)
-
-    def last_line(self):
-        return self.run_cli(["--session", "s1"], env=dict(self.env, TZ="UTC")).stdout.splitlines()[-1]
-
-    def test_verdict_names_the_window(self):
-        self.pct(0, 10, NOW + 3 * H, 50, NOW + 5 * D)
-        self.assertEqual(self.last_line(), "verdict: slow down (7d)")
-
-    def test_wait_names_the_window(self):
-        self.pct(0, 99, NOW + 2 * H, 20, NOW + 5 * D)
-        self.assertEqual(self.last_line(), "verdict: wait until 20:06 (5h)")
-
-    def test_5h_about_to_reset_beats_7d_slow_down(self):
-        self.pct(0, 36, NOW + H - 60, 50, NOW + 5 * D)
-        r = self.report()
-        self.assertEqual([r["windows"]["d7"]["verdict"], r["verdict"]], ["slow down", "go"])
-        self.assertEqual(self.last_line(), "verdict: go (5h resets soon, what's left of it is lost)")
-
-    def test_5h_about_to_reset_but_7d_near_cap(self):
-        self.pct(0, 36, NOW + H - 60, 78, NOW + 5 * D)
-        self.assertEqual(self.report()["verdict"], "slow down")
-
     def test_burn_spans_unobserved_gap(self):
         self.pct(-3 * H, 10, NOW + 2 * H, 20, NOW + 5 * D)
         self.pct(0, 70, NOW + 2 * H, 20, NOW + 5 * D)
-        r = self.report()
-        self.assertEqual([r["windows"]["h5"]["burn_60m"], r["verdict"]], [20, "slow down"])
+        self.assertEqual(self.report()["windows"]["h5"]["burn_60m"], 20)
 
     def test_burn_ignores_stale_low_render(self):
         self.pct(-2400, 58, NOW + 4 * H, 20, NOW + 5 * D)
@@ -473,7 +478,7 @@ class ReportTests(ReportBase):
         self.pct(-600, 20, NOW + 4 * H, 20, NOW + 5 * D)
         self.pct(0, 62, NOW + 4 * H, 20, NOW + 5 * D)
         h5 = self.report()["windows"]["h5"]
-        self.assertEqual([h5["pct"], h5["burn_30m"]], [62, 6])
+        self.assertEqual([h5["pct"], h5["burn_10m"]], [62, 12])
 
     def test_stale_low_latest_render(self):
         self.pct(-1200, 60, NOW + 4 * H, 20, NOW + 5 * D)
@@ -489,7 +494,7 @@ class ReportTests(ReportBase):
         self.early_reset()
         self.pct(0, 28, NOW + 3 * H, 6, NOW + 4 * D)
         d7 = self.report()["windows"]["d7"]
-        self.assertEqual([d7["pct"], d7["burn"], d7["verdict"]], [6, 0.25, "go"])
+        self.assertEqual([d7["pct"], d7["burn_since_reset"]], [6, 3])
 
     def test_stale_render_after_early_7d_reset(self):
         self.early_reset()
@@ -530,67 +535,12 @@ class ReportTests(ReportBase):
         p = self.run_cli(["--session", "s1"], env=dict(self.env, TZ="UTC"))
         self.assertIn("resets Mon 02:06", p.stdout)
 
-    def test_appends_advice(self):
-        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
-        self.report()
-        self.assertEqual([(a["session"], a["verdict"]) for a in self.kind("advice")], [("s1", "go")])
-
-    def test_text_output(self):
-        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
-        p = self.run_cli(["--session", "s1"])
-        self.assertEqual(p.stdout.splitlines()[-1], "verdict: go")
-
-
-class ForecastTests(ReportBase):
-    """Logged next to the verdict, which doesn't use it yet."""
-
-    def past(self, *rates):
-        """Finished 5h windows, oldest first, each with a steady pace in %/h; the current one has 2h left."""
-        for i, rate in enumerate(rates):
-            end = -3 * H - (len(rates) - 1 - i) * 5 * H
-            for n in range(31):
-                self.pct(end - 5 * H + n * 600, n * rate / 6, NOW + end, 20, NOW + 5 * D)
-
-    def now_at(self, before, after):
-        self.pct(-H, before, NOW + 2 * H, 20, NOW + 5 * D)
-        self.pct(0, after, NOW + 2 * H, 20, NOW + 5 * D)
-        self.report()
-        return self.kind("advice")[-1]
-
-    def test_usual_pace_continues(self):
-        self.past(6, 6, 6, 6, 6)
-        a = self.now_at(14, 20)
-        self.assertEqual([a["forecast_h5"], a["over_h5"]], [[32, 32, 32], 0])
-
-    def test_burst_fades_to_the_usual_pace(self):
-        self.past(6, 6, 6, 6, 6)
-        a = self.now_at(10, 40)
-        self.assertEqual([a["projected_h5"], a["forecast_h5"][1]], [100, 72.75])
-
-    def test_verdict_ignores_it(self):
-        self.past(6, 6, 6, 6, 6)
-        a = self.now_at(10, 40)
-        self.assertEqual([a["over_h5"], a["verdict"]], [0, "slow down"])
-
-    def test_range_follows_past_misses(self):
-        self.past(1, 3, 6, 9, 18)
-        low, mid, high = self.now_at(60, 72)["forecast_h5"]
-        self.assertTrue(72 < low < mid < high, (low, mid, high))
-
-    def test_chance_of_passing_the_cap(self):
-        self.past(1, 3, 6, 9, 18)
-        self.assertTrue(0 < self.now_at(60, 72)["over_h5"] < 1)
-
-    def test_needs_five_finished_windows(self):
-        self.past(6, 6, 6, 6)
-        a = self.now_at(14, 20)
-        self.assertEqual(["forecast_h5" in a, "over_h5" in a, a["projected_h5"]], [False, False, 32])
 
 
 class CommandTests(Base):
     def test_runs_as_a_command(self):
         p = subprocess.run([SCRIPT, "--json"], capture_output=True, text=True, env=self.env)
-        self.assertEqual((p.returncode, json.loads(p.stdout)["verdict"]), (0, "unknown"))
+        self.assertEqual((p.returncode, json.loads(p.stdout)["windows"]), (0, {"h5": {}, "d7": {}}))
 
     def test_ignores_python3_on_the_path(self):
         """A mise shim refuses to run in a project with an untrusted mise.toml."""
@@ -633,7 +583,7 @@ class ProbeTests(ReportBase):
 
     def test_logs_percentages(self):
         r = self.report()
-        self.assertEqual([r["verdict"], r["windows"]["h5"]["pct"], r["windows"]["d7"]["pct"]], ["go", 29, 20])
+        self.assertEqual([r["windows"]["h5"]["pct"], r["windows"]["d7"]["pct"]], [29, 20])
         self.assertEqual(self.kind("pct"), [{"v": 1, "kind": "pct", "ts": iso(NOW), "machine": "testmac",
                                              "session": "s1", "h5": 29, "h5_resets": NOW + 4 * H,
                                              "d7": 20, "d7_resets": NOW + 5 * D}])
@@ -649,15 +599,15 @@ class ProbeTests(ReportBase):
 
     def test_off_by_default(self):
         self.env.pop("CLAUDE_USAGE_PROBE")
-        self.assertEqual([self.report()["verdict"], self.calls()], ["unknown", 0])
+        self.assertEqual([self.report()["windows"]["h5"], self.calls()], [{}, 0])
 
-    def test_failures_leave_unknown(self):
+    def test_failures_leave_no_data(self):
         self.fake("", 1)
-        self.assertEqual(self.report()["verdict"], "unknown")
+        self.assertEqual(self.report()["windows"]["h5"], {})
         self.fake('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}')
-        self.assertEqual(self.report()["verdict"], "unknown")
+        self.assertEqual(self.report()["windows"]["h5"], {})
         self.env["PATH"] = os.path.dirname("/bin/sh")
-        self.assertEqual(self.report()["verdict"], "unknown", "no claude on PATH")
+        self.assertEqual(self.report()["windows"]["h5"], {}, "no claude on PATH")
 
 
 class Collector(BaseHTTPRequestHandler):
@@ -886,14 +836,14 @@ class UploadTests(ServerBase):
         self.hook()
         self.assertIn("server: URL is not https", self.run_cli([]).stdout)
 
-    def test_verdict_uploads_and_status_line_does_not(self):
+    def test_report_uploads_and_status_line_does_not(self):
         self.quiet(["pct"], open(SAMPLE).read())
         self.assertEqual(self.server.requests, [])
         p = self.run_cli([])
         self.assertEqual([json.loads(l)["kind"] for l in self.server.requests[0][2]], ["pct", "advice"])
         self.assertNotIn("server:", p.stdout)
 
-    def test_verdict_names_the_failure(self):
+    def test_report_names_the_failure(self):
         self.env["TZ"] = "UTC"
         self.note(1)
         self.hook()
@@ -905,7 +855,7 @@ class UploadTests(ServerBase):
         self.assertEqual(json.loads(self.run_cli(["--json"]).stdout)["server"],
                          {"error": "token refused", "reached": NOW})
 
-    def test_verdict_names_a_server_never_reached(self):
+    def test_report_names_a_server_never_reached(self):
         self.server.code = 500
         self.assertEqual(self.run_cli([]).stdout.splitlines()[-1], "server: HTTP 500, never reached")
 
@@ -972,7 +922,7 @@ class FailureRecordTests(ServerBase):
         self.assertIn("refused", record["detail"])
         self.assertNotIn("server", record)
 
-    def test_background_and_verdict_say_so(self):
+    def test_background_and_report_say_so(self):
         self.env["CLAUDE_USAGE_QUICK_RETRIES"], self.env["CLAUDE_USAGE_RETRIES"] = "", "0"
         self.server.code = 502
         self.note(1)
@@ -982,7 +932,7 @@ class FailureRecordTests(ServerBase):
             time.sleep(0.02)
         self.run_cli(["--session", "s2"], env=dict(self.env, CLAUDE_USAGE_NOW=str(NOW + 30)))
         self.assertEqual([(r["via"], r["session"]) for r in self.kind("upload")],
-                         [("hook", "s1"), ("background", "s1"), ("verdict", "s2")])
+                         [("hook", "s1"), ("background", "s1"), ("report", "s2")])
 
 
 class BackgroundRetryTests(ServerBase):

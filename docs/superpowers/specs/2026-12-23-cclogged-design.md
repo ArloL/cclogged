@@ -1,6 +1,6 @@
 # cclogged design
 
-`cclogged` is the usage log and budget verdict from `dotfiles` (`claude-usage`) in a public repository of its own *(Arlo)*, plus a small server that collects the log from every machine. Builds on `2026-12-21-usage-log-design.md`, which defines the records and the verdict and moves along.
+`cclogged` is the usage log and report from `dotfiles` (`claude-usage`) in a public repository of its own *(Arlo)*, plus a small server that collects the log from every machine. Builds on `2026-12-21-usage-log-design.md`, which defines the records and the report and moves along.
 
 Marked *(Arlo)*: decided by Arlo. Everything else is a proposal.
 
@@ -27,7 +27,7 @@ A small service collects the records from every place Claude Code runs, so an ag
 
 ## Anti-goals
 
-- An outage that blocks a turn, changes a verdict to something worse than today's local-only one, or goes unnoticed
+- An outage that blocks a turn, makes the report worse than today's local-only one, or goes unnoticed
 - Project paths, branch names or any content on the server
 - One account's records counted for the other
 
@@ -41,7 +41,7 @@ A small service collects the records from every place Claude Code runs, so an ag
 ## Approaches
 
 1. **Shared log (chosen)** *(Arlo)*. The server stores records and hands back new ones; the client calculates. Small PHP that rarely changes, full history. Every machine downloads the others' records.
-2. Server calculates the verdict. Thin client, but the maths would exist twice, as agents need a verdict when the host is down.
+2. Server calculates the report. Thin client, but the maths would exist twice, as agents need a report when the host is down.
 3. Hourly totals. Least data, but no per-turn detail, and new token weights can't be applied to old data.
 
 Not reused: breezy's `sync.php`. It expects encrypted blobs, Python's standard library has no AES, and one token per space can't be revoked per machine. Its patterns are copied instead: hashed bearer tokens, `.htaccess`, request limits, cursor, `deploy.py`, tests on PHP's built-in server with SQLite.
@@ -52,14 +52,14 @@ Not reused: breezy's `sync.php`. It expects encrypted blobs, Python's standard l
 Mac / cloud VM                                netcup
 hook after a turn ── log locally ── POST ──▶  records (MySQL)
 cclogged     ◀── others' records ── GET ───   
-      └─ local + others' records → verdict
+      └─ local + others' records → report
 ```
 
 ## The move
 
 Moves from `dotfiles`: `claude_usage.py`, its tests and fixtures, `sample.json`, the check workflow, the usage log's design and plan. Stays there: the status line script with its one test, the hooks in `claude/settings.json`, the rule in `claude/AGENTS.md`; they call `cclogged` instead.
 
-- One command, `cclogged`: the verdict without arguments, `cclogged hook`, `cclogged pct`
+- One command, `cclogged`: the report without arguments, `cclogged hook`, `cclogged pct`
 - Log directory, record format and `CLAUDE_USAGE_*` variables stay as they are, so no data moves
 - Files are copied, naming the `dotfiles` commit they come from; the history stays there
 - Releases as in Arlo's other tools: a CalVer tag per push to `main`, with an archive as its asset
@@ -117,33 +117,33 @@ Requests carry a `User-Agent` of their own: filters such as Cloudflare's refuse 
 - After a failure, no attempt for 5 minutes, so an outage doesn't cost 2 s per turn
 - No answer, 502, 503 and 504 were brief in cloud sessions: up to three more attempts, 1 s apart, unless the previous attempt failed too, then a pause of 30 s
 - If a hook's upload still fails that way, one background process per usage directory tries ten more times within 3 minutes, most of them early. An idle session has no next hook: on 2026-12-24 a turn stayed on its VM until someone wrote to the session. The cloud's proxy had answered 502 to 7 of 14 requests that needed a new connection, and to none on an open one; later to 23 of 34 upload attempts, a repeated one as often as a first. At that rate 4 attempts leave 21% of the uploads behind, 14 about 0.5%
-- Each failed attempt logs an `upload` record: `error`, the reply's first 100 characters (`detail`) and its `Server` header, `ms`, `attempt` (since the last success), `via` (`hook`, `background`, `verdict`). It leaves with the next successful upload.
+- Each failed attempt logs an `upload` record: `error`, the reply's first 100 characters (`detail`) and its `Server` header, `ms`, `attempt` (since the last success), `via` (`hook`, `background`, `report`; `verdict` before 2026-12-25). It leaves with the next successful upload.
 - Rejected lines are skipped, not retried
 - Two hooks at once may send the same lines; the hash takes care of it
 
 **Download**
 
 - Only when an agent runs `cclogged`, 3 s timeout, into a cache in the usage directory with its cursor. The first download covers 8 days, and older lines are dropped from the cache
-- A downloaded record of the current session is "you", wherever it was logged. Any other is "other machines" unless the local log has the same line (without `project` and `branch`). The source name can't decide this, because all VMs of one cloud environment share a token
+- A downloaded record of the current session is "this session", wherever it was logged. Any other is "other machines" unless the local log has the same line (without `project` and `branch`). The source name can't decide this, because all VMs of one cloud environment share a token
 
 **Resumed elsewhere**
 
 A session can continue on a machine that has its transcript but not its read position: a reclaimed VM, or a cloud session brought to a Mac. Read from the start, its earlier usage would be logged again in different chunks, which the hash can't recognise. So `SessionStart` marks a transcript that has content but no saved position, and its subagents' transcripts, as read to the end. The machine that ran those turns has already sent them. At most the last message held back there is lost.
 
-**Verdict**
+**Report**
 
 - All `pct` readings of the account count towards the running maximum and burn rate
-- A cloud session still probes unless its own last reading is under 10 minutes old. Another machine's reading can't replace the probe: the status line stamps the time it rendered, not the time the percentage was fetched, so an old, too low value can look fresh and turn a `wait` into a `go`. Cost: about 700 Haiku tokens per check
+- A cloud session still probes unless its own last reading is under 10 minutes old. Another machine's reading can't replace the probe: the status line stamps the time it rendered, not the time the percentage was fetched, so an old, too low value can look fresh and hide how little is left. Cost: about 700 Haiku tokens per check
 - Reset times a few minutes apart are the same period. The probe and the status line may report them slightly differently, and `Series` would otherwise start over
 - All turns count for calibration
 - Output:
 
 ```
-5h  26% cap 99.6%  …  burn 7%/h  you 2.8%/h  this machine 2.9%/h  other machines 0.9%/h  unexplained 0.4%/h  go
+    pace: 5%/h last 10 min, 7%/h last 60 min (this session 2.8, others here 2.9, other machines 0.9, unexplained 0.4)
 ```
 
-- `advice` records both new values. "This machine" keeps its meaning
-- If the server can't be reached or refuses the token, the split falls back to "elsewhere", the verdict uses local data and the cache, and one extra line says so with the time of the last success: `server: token refused, last reached Tue 14:10`
+- `advice` records both new values. "Others here" keeps its meaning
+- If the server can't be reached or refuses the token, the split falls back to "elsewhere", the report uses local data and the cache, and one extra line says so with the time of the last success: `server: token refused, last reached Tue 14:10`
 
 ## Cloud sessions
 

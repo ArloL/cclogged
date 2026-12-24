@@ -1,19 +1,22 @@
 # cclogged
 
-Logs what Claude Code uses of an account's 5-hour and 7-day limits, and tells agents whether to go on, slow down or wait.
+Logs what Claude Code uses of an account's 5-hour and 7-day limits, and tells agents what is left, how fast it is going and what a subagent costs. It gives no advice: the agent knows what it is about to start, `cclogged` doesn't.
 
 ```
 $ cclogged
-5h  26% cap 99.6%  resets 10:50 (0h23m)  burn 7%/h  you 2.8%/h  this machine 2.9%/h  elsewhere 1.3%/h  go
-7d  23% cap 94.2%  resets Sun 07:00 (92h33m)  burn 0.5%/h  you 0%/h  this machine 0.4%/h  elsewhere 0%/h  go
-verdict: go
+5h  15% used, 85 points left, resets Fri 01:40 (2h40m)
+    pace: 9.8%/h last 10 min, 7.6%/h last 60 min (this session 1.5, others here 1.3, elsewhere 4.9)
+7d  71% used, 29 points left, resets Sun 07:00 (56h00m)
+    pace: 1.1%/h last 24 h (this session 0, others here 0.6, elsewhere 0.5), 134% at the reset
+          0.6%/h since the last reset, 107% at the reset
+one Opus subagent: typically at least 1.2 points of 5h, 1 in 10 over 2.4 (39 measured)
 ```
 
-- **you**: the session that asks, with its subagents
-- **this machine**: other sessions here, on the same account
+- **this session**: the one that asks, with its subagents
+- **others here**: other sessions on this machine, on the same account
 - **elsewhere**: the rest, such as other machines, cloud sessions and claude.ai
 
-The shares are estimates: tokens are converted to percent at a rate measured from past hours. With less than an hour of readings since a 5-hour reset, `slow down` needs a projection clearly over the cap, as the pace is still uncertain.
+The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. The cost covers the last 8 days and needs five subagents of a model.
 
 ## Install
 
@@ -68,17 +71,17 @@ Optional. Create a token with `scripts/new-token SOURCE ACCOUNT`, one per machin
 
 In a cloud environment, set `CCLOGGED_URL` instead and let a network secret for the host add `Authorization: Bearer TOKEN`.
 
-Records leave with each of these hooks and each verdict, at most 500 at a time, so earlier days follow over the next few turns. If the server can't be reached or refuses the token, the verdict says so in an extra line.
+Records leave with each of these hooks and each report, at most 500 at a time, so earlier days follow over the next few turns. If the server can't be reached or refuses the token, the report says so in an extra line.
 
 ### Tell agents
 
-Then tell agents, in `CLAUDE.md`, to run `cclogged` before sizing work and to follow its verdict.
+Then tell agents, in `CLAUDE.md`, to run `cclogged` before sizing work or starting subagents, and to decide by what it shows.
 
 ## What it records
 
-One JSON line per turn (several for a long one), limit reading, verdict and failed upload, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
+One JSON line per turn (several for a long one), limit reading, report and failed upload, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
 
-The records and the rules behind the verdict are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [The server's design](docs/superpowers/specs/2026-12-23-cclogged-design.md) also covers what comes next: a verdict that knows the other machines' records.
+The records and the numbers in the report are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [The server's design](docs/superpowers/specs/2026-12-23-cclogged-design.md) also covers what comes next: a report that knows the other machines' records.
 
 ## Develop
 
