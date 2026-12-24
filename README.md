@@ -76,7 +76,7 @@ Then tell agents, in `CLAUDE.md`, to run `cclogged` before sizing work and to fo
 
 ## What it records
 
-One JSON line per turn (several for a long one), limit reading and verdict, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
+One JSON line per turn (several for a long one), limit reading, verdict and failed upload, in `usage/` in Claude Code's config directory, a file per day. A turn holds token counts, model, tool names with counts, session id, times, project path and branch. Never message text, tool input or tool output. Nothing leaves the machine unless you set up a server, and project path and branch stay even then.
 
 The records and the rules behind the verdict are described in [the design](docs/superpowers/specs/2026-12-21-usage-log-design.md). [The server's design](docs/superpowers/specs/2026-12-23-cclogged-design.md) also covers what comes next: a verdict that knows the other machines' records.
 

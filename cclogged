@@ -60,10 +60,14 @@ BATCH_BYTES = 1024 * 1024
 UPLOAD_TIMEOUT = 2
 # No attempt for this long after a failure, so an outage doesn't cost UPLOAD_TIMEOUT per turn
 UPLOAD_PAUSE = 300
-# Seen for a moment in cloud sessions: one retry, then a short pause
+# Seen for a moment in cloud sessions: a few retries, then a short pause
 BRIEF_ERRORS = ("no answer", "HTTP 502", "HTTP 503", "HTTP 504")
-RETRY_DELAY = 2
 BRIEF_PAUSE = 30
+# Seconds before each further attempt in a hook, and how long new ones may start: hooks have 10 s
+QUICK_RETRIES = "1 1 1"
+QUICK_RETRIES_END = 5
+# Seconds before each attempt in the background, as an idle session has no next hook
+BACKGROUND_RETRIES = "5 10 20 40 80"
 # PostToolUse logs a running turn this often
 TURN_HEARTBEAT = 300
 
@@ -440,7 +444,7 @@ def unsent(day_, offset):
 
 
 def post(config, lines):
-    """None, or what went wrong."""
+    """None, or what went wrong: {"error", "detail", "server"}, the last two only if known."""
     # Not at the top: the status line starts this script often and never needs it
     import urllib.error
     import urllib.request
@@ -455,20 +459,32 @@ def post(config, lines):
     headers = {"User-Agent": "cclogged", "Content-Type": "application/x-ndjson", "Content-Encoding": "gzip"}
     if config["token"]:
         headers["Authorization"] = "Bearer " + config["token"]
-    result = ["no answer"]
+    result = [{"error": "no answer"}]
+
+    def problem(error, response, body):
+        found = {"error": error, "detail": " ".join(body.decode("utf-8", "replace").split())[:100]}
+        if response.headers.get("Server"):
+            found["server"] = response.headers["Server"][:100]
+        return found
 
     def send():
         try:
             request = urllib.request.Request(config["url"], gzip.compress("\n".join(lines).encode()), headers)
             with urllib.request.build_opener(NoRedirect).open(request, timeout=UPLOAD_TIMEOUT) as response:
-                answer = json.loads(response.read())
-            result[0] = None if isinstance(answer, dict) and "added" in answer else "unexpected answer"
+                body = response.read()
+                try:
+                    answer = json.loads(body)
+                except ValueError:
+                    answer = None
+                result[0] = None if isinstance(answer, dict) and "added" in answer \
+                    else problem("unexpected answer", response, body)
         except urllib.error.HTTPError as e:
-            result[0] = "token refused" if e.code == 401 else "HTTP %d" % e.code
-        except ValueError:
-            result[0] = "unexpected answer"
-        except Exception:
-            result[0] = "no answer"
+            error = "token refused" if e.code == 401 else "HTTP %d" % e.code
+            result[0] = {"error": error}  # should reading the body take too long
+            result[0] = problem(error, e, e.read(1000))
+        except Exception as e:
+            if result[0] and result[0]["error"] == "no answer":
+                result[0] = {"error": "no answer", "detail": str(e)[:100]}
 
     # urllib's timeout is per read and leaves out the name lookup; this one covers it all
     thread = threading.Thread(target=send, daemon=True)
@@ -477,7 +493,11 @@ def post(config, lines):
     return result[0]
 
 
-def upload():
+def delays(variable, default):
+    return [float(d) for d in os.environ.get(variable, default).split()]
+
+
+def upload(session, via):
     """Sends one batch. Returns the failure to show, if any: {"error", "reached"}."""
     config = server_config()
     if not config:
@@ -488,25 +508,64 @@ def upload():
     pause = BRIEF_PAUSE if state.get("error") in BRIEF_ERRORS else UPLOAD_PAUSE
     if state.get("error") and now() - state.get("failed", 0) < pause:
         return failure(state)
+    start = time.monotonic()
+    failed = attempt(config, session, via)
+    # Not if the last attempt failed too: an outage would cost every turn the retries
+    for delay in delays("CLAUDE_USAGE_QUICK_RETRIES", QUICK_RETRIES) if not state.get("error") else []:
+        if not failed or failed["error"] not in BRIEF_ERRORS \
+                or time.monotonic() - start + delay >= QUICK_RETRIES_END:
+            break
+        time.sleep(delay)
+        failed = attempt(config, session, via)
+    return failed
+
+
+def attempt(config, session, via):
+    """Sends one batch once. A failure is logged, so that the next success takes it along."""
+    state = upload_state()
     lines, day_, offset = unsent(state["day"], state["offset"])
-    error = post(config, lines) if lines else None
-    # Not if the last attempt failed too: an outage would cost every turn the retry
-    if error in BRIEF_ERRORS and not state.get("error"):
-        time.sleep(RETRY_DELAY)
-        error = post(config, lines)
+    start = time.monotonic()
+    problem = post(config, lines) if lines else None
+    ms = round((time.monotonic() - start) * 1000)
     # Another hook may have got further meanwhile
     state = upload_state()
-    if error:
-        state.update(error=error, failed=now())
+    if problem:
+        state.update(error=problem["error"], failed=now(), attempts=state.get("attempts", 0) + 1)
+        append(dict({"v": 1, "kind": "upload", "ts": iso(now()), "machine": machine(), "session": session,
+                     "via": via, "attempt": state["attempts"], "ms": ms}, **problem))
     else:
         if (day_, offset) > (state["day"], state["offset"]):
             state.update(day=day_, offset=offset)
         if lines:
             state["reached"] = now()
-            state.pop("error", None)
-            state.pop("failed", None)
+            for key in ("error", "failed", "attempts"):
+                state.pop(key, None)
     replace_file(upload_file(), json.dumps(state))
     return failure(state)
+
+
+def retry_in_background(session):
+    """Outlives the hook, which must not hold up the session."""
+    if delays("CLAUDE_USAGE_RETRIES", BACKGROUND_RETRIES):
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "retry", session or ""],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
+def retry_upload(session):
+    config = server_config()
+    if not config or "error" in config:
+        return
+    with open(os.path.join(log_dir(), ".retry"), "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return  # another one is at it
+        for delay in delays("CLAUDE_USAGE_RETRIES", BACKGROUND_RETRIES):
+            time.sleep(delay)
+            failed = attempt(config, session, "background")
+            if not failed or failed["error"] not in BRIEF_ERRORS:
+                return
 
 
 def failure(state):
@@ -846,7 +905,9 @@ def hook(payload):
             due = log_turns(payload)
     finally:
         if due or upload_state().get("error"):
-            upload()
+            failed = upload(payload.get("session_id"), "hook")
+            if failed and failed["error"] in BRIEF_ERRORS:
+                retry_in_background(payload.get("session_id"))
 
 
 def main(argv):
@@ -854,6 +915,9 @@ def main(argv):
         return quietly(hook)
     if argv[:1] == ["pct"]:
         return quietly(log_pct)
+    if argv[:1] == ["retry"]:  # started by a hook whose upload failed
+        retry_upload(argv[1] if len(argv) > 1 else "")
+        return 0
     as_json, session = False, os.environ.get("CLAUDE_USAGE_SESSION", "")
     args = list(argv)
     while args:
@@ -878,7 +942,7 @@ def main(argv):
     except OSError:
         pass
     try:
-        server = upload()
+        server = upload(session, "verdict")
         if server:
             report["server"] = server
     except Exception:  # never at the verdict's expense
