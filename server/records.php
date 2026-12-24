@@ -117,7 +117,7 @@ function parse(string $line): ?array
     $record = strlen($line) <= MAX_LINE ? json_decode($line) : null;
     if (!$record instanceof stdClass
         || ($record->v ?? null) !== 1
-        || !in_array($record->kind ?? null, ['turn', 'pct', 'advice'], true)
+        || !in_array($record->kind ?? null, ['turn', 'pct', 'advice', 'upload'], true)
         || !is_string($record->ts ?? null)
         || property_exists($record, 'project')
         || property_exists($record, 'branch')) {

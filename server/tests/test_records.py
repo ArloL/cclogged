@@ -143,6 +143,11 @@ class PostTests(ServerCase):
         self.assertEqual(self.post(records([1]), "a1")["added"], 1)
         self.assertEqual(self.post(records([1]), "b1")["added"], 1)
 
+    def test_accepts_every_kind(self):
+        kinds = ["turn", "pct", "advice", "upload"]
+        self.assertEqual(self.post([record(n, kind=kind) for n, kind in enumerate(kinds)]),
+                         {"added": 4, "known": 0, "rejected": []})
+
     def test_rejects_bad_lines_only(self):
         too_long = record(8, pad="")
         too_long = record(8, pad="x" * (4097 - len(too_long)))
