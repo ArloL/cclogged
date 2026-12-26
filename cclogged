@@ -726,7 +726,8 @@ def window(key, rkey, pcts, turns, t_now, session):
         # The first day says nothing about nights
         paces = {"burn_24h": day_, "projected_24h": pct + day_ * left / HOUR if day_ is not None else None,
                  "burn_since_reset": since,
-                 "projected_since_reset": pct + since * left / HOUR if elapsed >= DAY else None}
+                 "projected_since_reset": pct + since * left / HOUR if elapsed >= DAY else None,
+                 "burn_to_use_up": (100 - pct) * HOUR / left if pct < 100 and left >= HOUR else None}
     k = calibrate(series, turns, t_now) or DEFAULT_K[key]
     own = others = 0
     for tr in turns:
@@ -843,9 +844,11 @@ def format_text(report):
         elif "pct" not in w:
             s = "no limit data"
         else:
-            s = num(w["pct"]) + "% used"
+            s = "%s%% used, %s%% left" % (num(w["pct"]), num(w["points_left"]))
             if "resets" in w:
                 s += ", resets in " + until(w["resets"])
+            if "burn_to_use_up" in w:
+                s += ", %s%%/h uses it up" % num(w["burn_to_use_up"])
             if paces(name, w):
                 s += " | " + paces(name, w)
         out.append(label + " " + s)

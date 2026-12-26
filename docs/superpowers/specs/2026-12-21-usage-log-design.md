@@ -101,7 +101,8 @@ Records before 2026-12-25 also hold a `verdict` with `until`, and for the 5h win
 
 Reports:
 
-- Current 5h% and 7d% and time to each reset
+- Current 5h% and 7d%, used and left, and time to each reset
+- 7d: the pace that would use up what is left by the reset. Without it, an agent read a projection of 107% with 62% left as "no room" and put work off for 2.5 days (#26)
 - Burn rate in %/h from `pct` lines: 5h over the last hour; 7d over the last 24 hours, or the average since its reset, so nights count
 - Own usage over the same span: this session plus its subagents, in cost-weighted units (tokens weighted by list price per model: cache reads cheap, output expensive)
 - Own share of the percentage movement, "this machine" (its other sessions on the account) and "elsewhere" as the rest: other machines, cloud sessions, claude.ai, and turns still running in other sessions here
