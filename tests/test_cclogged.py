@@ -445,7 +445,7 @@ class ReportTests(ReportBase):
             self.agent(f"a{i}", "claude-opus-5-5", (i + 1) * 100000)
         self.agent("a0", "claude-opus-5-5", 100000)  # continued: still one agent
         self.assertEqual(self.report()["subagents"], {"opus": {"n": 10, "median": 3.5, "p90": 6.3}})
-        self.assertEqual(self.text()[-1], "subagent, 5h: opus >=3.5pt, p90 6.3pt (n=10)")
+        self.assertEqual(self.text()[-1], "subagent, 5h: opus ~3.5pt, p90 6.3pt (n=10)")
 
     def test_cost_of_a_subagent_by_model(self):
         self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
@@ -487,7 +487,7 @@ class ReportTests(ReportBase):
         for i in range(5):
             self.agent(f"o{i}", "claude-opus-5-5", 100000)
             self.agent(f"h{i}", "claude-haiku-5-5", 100000)
-        self.assertEqual(self.text()[-1], "subagent, 5h: opus >=0.7pt, p90 0.7pt (n=5)")
+        self.assertEqual(self.text()[-1], "subagent, 5h: opus ~0.7pt, p90 0.7pt (n=5)")
 
     def test_cost_needs_five_subagents(self):
         self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
@@ -633,12 +633,12 @@ class TierTests(ReportBase):
 
     def test_begins_anew_in_another_tier(self):
         self.history(["big"] * 4 + ["small"] * 3)
-        self.assertEqual(self.h5(), (7e-6, 2, True))
+        self.assertEqual(self.h5(), (0.001, 2, True))
         self.assertEqual(self.report()["limit_tier"], "small")
 
     def test_hours_before_the_first_name_do_not_count(self):
         self.history([None] * 4 + ["big"] * 3)
-        self.assertEqual(self.h5(), (7e-6, 2, True))
+        self.assertEqual(self.h5(), (0.001, 2, True))
 
     def test_a_reading_without_a_name_is_of_the_last_one(self):
         self.history(["big", None, "big", "big", None, "big", None])
@@ -668,6 +668,35 @@ class TierTests(ReportBase):
         lines = self.run_cli([]).stdout.splitlines()
         self.assertIn("84% left (size not measured yet, 2 of 5), resets", lines[0])
         self.assertIn("shares and costs are guesses until the 5h size is measured", lines)
+
+    def test_guesses_from_the_history_until_the_tier_is_measured(self):
+        for tiers in (["big"] * 6 + ["small"], [None] * 6 + ["big"]):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            self.history(tiers)
+            self.assertEqual(self.h5(), (0.001, 0, True))
+            self.assertFalse({"units_per_point", "units_left"} & set(self.report()["windows"]["h5"]))
+
+    def test_guesses_from_days_the_report_leaves_out(self):
+        self.history(["big"] * 7)
+        old = self.lines()
+        shutil.rmtree(self.dir)
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D, "small")
+        for r in old:
+            r["ts"] = r["ts"].replace("2026-12-20", "2026-11-20")
+            if "t0" in r:
+                r["t0"] = r["t0"].replace("2026-12-20", "2026-11-20")
+        with gzip.open(f"{self.dir}/2026-11-20.jsonl.gz", "wt") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in old))
+        self.assertEqual(self.h5(), (0.001, 0, True))
+
+    def test_no_lower_bound_from_a_guess(self):
+        for last, bound in (("big", ">="), ("small", "~")):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            self.history(["big"] * 6 + [last])
+            for i in range(5):
+                self.write({"v": 1, "kind": "turn", "ts": iso(NOW - 60), "session": "other", "agent": f"a{i}",
+                            "model": "claude-opus-5-6", "in": 2000})
+            self.assertEqual(self.run_cli([]).stdout.splitlines()[-1], f"subagent, 5h: opus {bound}2pt, p90 2pt (n=5)")
 
     def test_text_trusts_shares_and_costs_without_a_7d_size(self):
         self.history(["big"] * 7)

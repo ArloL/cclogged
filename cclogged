@@ -17,6 +17,7 @@ Overrides: CLAUDE_USAGE_DIR, CLAUDE_USAGE_NOW, CLAUDE_USAGE_MACHINE. Standard li
 import bisect
 import contextlib
 import fcntl
+import functools
 import glob
 import gzip
 import json
@@ -57,7 +58,7 @@ LONG_PROMPT, LONG_PROMPT_WEIGHT = 100_000, 5
 FAMILIES = ("fable", "mythos", "opus", "sonnet", "haiku")
 # Relative to the model's input tokens
 TOKEN_WEIGHT = {"in": 1, "out": 5, "cache_w5m": 1.25, "cache_w1h": 2}
-# % per unit until a machine has its own history (a cloud VM never does). A rough guess, as it depends on the tier;
+# % per unit without any history (a cloud VM never has one). A rough guess, as it depends on the tier;
 # measured on a Mac, 2026-12-22, with slightly different weights
 DEFAULT_K = {"h5": 7e-6, "d7": 8.7e-7}
 # Points a span has to rise to measure % per unit: 7d rises so slowly that whole percents distort an hour's rate
@@ -138,9 +139,9 @@ def append(record):
         os.close(fd)
 
 
-def read_recent(t):
+def read_recent(t, days=KEEP_DAYS):
     records = []
-    for i in range(KEEP_DAYS, -1, -1):
+    for i in range(days, -1, -1):
         base = os.path.join(log_dir(), day(t - i * DAY) + ".jsonl")
         for path, opener in ((base + ".gz", gzip.open), (base, open)):
             if os.path.isfile(path):
@@ -153,6 +154,11 @@ def read_recent(t):
                         if isinstance(obj, dict):
                             records.append(obj)
     return records
+
+
+def has_older(t, days):
+    paths = glob.glob(os.path.join(glob.escape(log_dir()), "20??-??-??.jsonl*"))
+    return any(os.path.basename(path)[:10] < day(t - days * DAY) for path in paths)
 
 
 # --- turn lines ---
@@ -709,12 +715,13 @@ class Series:
         return i if i >= 0 else None
 
 
-def calibrate(series, turns, t_now, rise):
-    """(% per unit or None, spans measured): low percentile over past spans in the present tier. A span begins with
-    an hour of local usage and ends with the hour in which the percentage has risen by `rise`."""
+def calibrate(series, turns, t_now, rise, any_tier=False):
+    """(% per unit or None, spans measured): low percentile over the last 7 days' spans in the present tier, or
+    over all, each within one tier. A span begins with an hour of local usage and ends with the hour in which the
+    percentage has risen by `rise`."""
     hours = Counter()
     for tr in turns:
-        if tr["t"] < t_now - 7 * DAY:
+        if tr["t"] < t_now - 7 * DAY and not any_tier:
             continue
         h = tr["t0"] // HOUR * HOUR
         while h <= tr["t"]:
@@ -728,7 +735,9 @@ def calibrate(series, turns, t_now, rise):
             begin, used = h, 0
         s, e = series.at(begin), series.at(h + HOUR)
         risen = series.values[e] - series.values[s]
-        if series.resets[s] != series.resets[e] or risen < 0 or set(series.tiers[s:e + 1]) != {series.tiers[-1]}:
+        tiers = set(series.tiers[s:e + 1])
+        if series.resets[s] != series.resets[e] or risen < 0 or len(tiers) > 1 \
+                or not any_tier and tiers != {series.tiers[-1]}:
             begin = None
             continue
         used += hours[h]
@@ -743,8 +752,24 @@ def known(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
-def window(key, rkey, pcts, turns, t_now, session):
-    samples = [dict(p, resets=p.get(rkey)) for p in pcts if isinstance(p.get(key), (int, float))]
+def samples_of(key, rkey, pcts):
+    return [dict(p, resets=p.get(rkey)) for p in pcts if isinstance(p.get(key), (int, float))]
+
+
+def guess(key, rkey, t_now, history):
+    """% per unit of whatever tier, or None: a better guess for this account than another's rate. Goes back only
+    until there is one, as a year of logs takes many seconds."""
+    days = KEEP_DAYS
+    while True:
+        pcts, turns = history(days)
+        k = calibrate(Series(samples_of(key, rkey, pcts), key), turns, t_now, SPAN_RISE[key], any_tier=True)[0]
+        if k or not has_older(t_now, days):
+            return k
+        days *= 2
+
+
+def window(key, rkey, pcts, turns, t_now, session, history):
+    samples = samples_of(key, rkey, pcts)
     if not samples:
         return {}
     series = Series(samples, key)
@@ -780,7 +805,7 @@ def window(key, rkey, pcts, turns, t_now, session):
                  "projected_since_reset": pct + since * left / HOUR if elapsed >= DAY else None,
                  "burn_to_use_up": (100 - pct) * HOUR / left if pct < 100 and left >= HOUR else None}
     measured, k_spans = calibrate(series, turns, t_now, SPAN_RISE[key])
-    k = measured or DEFAULT_K[key]
+    k = measured or guess(key, rkey, t_now, history) or DEFAULT_K[key]
     own = others = 0
     for tr in turns:
         used = units_between(tr, t_now - span, t_now + 1) * k * HOUR / span
@@ -823,16 +848,26 @@ def unlogged_turns(transcript):
     return extract_turns(unread_lines(transcript)[1], None, True)[1]
 
 
-def build_report(records, t_now, session, transcript=None):
+def pcts_and_turns(records):
+    """With their times parsed, the percentages in order."""
     timed = []
-    for r in records + (unlogged_turns(transcript) if session else []):
-        t = parse_iso(r.get("ts"))
+    for r in records:
+        t = parse_iso(r.get("ts")) if r.get("kind") in ("pct", "turn") else None
         if t is not None:
             t0 = parse_iso(r.get("t0"))
             timed.append(dict(r, t=t, t0=t0 if t0 is not None and t0 <= t else t))
-    pcts = sorted((r for r in timed if r.get("kind") == "pct"), key=lambda r: r["t"])
-    turns = [r for r in timed if r.get("kind") == "turn"]
-    windows = {name: window(name, rkey, pcts, turns, t_now, session) for name, rkey in WINDOWS.items()}
+    return (sorted((r for r in timed if r["kind"] == "pct"), key=lambda r: r["t"]),
+            [r for r in timed if r["kind"] == "turn"])
+
+
+def build_report(records, t_now, session, transcript=None):
+    pcts, turns = pcts_and_turns(records + (unlogged_turns(transcript) if session else []))
+
+    @functools.lru_cache(maxsize=None)
+    def history(days):
+        return (pcts, turns) if days == KEEP_DAYS else pcts_and_turns(read_recent(t_now, days))
+
+    windows = {name: window(name, rkey, pcts, turns, t_now, session, history) for name, rkey in WINDOWS.items()}
     k = windows["h5"].get("k")
     tier = next((p["limit_tier"] for p in reversed(pcts) if p.get("limit_tier")), None)
     return known({"now": t_now, "session": session or None, "limit_tier": tier, "k": k, "windows": windows,
@@ -919,7 +954,9 @@ def format_text(report):
         out.append(label + " " + s)
     if report["windows"]["h5"].get("k_guessed"):
         out.append("shares and costs are guesses until the 5h size is measured")
-    costs = ["%s >=%spt, p90 %spt (n=%d)" % (name, num(c["median"]), num(c["p90"]), c["n"])
+    # Measured, the rate is rather too low; a guess can be too high
+    bound = "~" if report["windows"]["h5"].get("k_guessed") else ">="
+    costs = ["%s %s%spt, p90 %spt (n=%d)" % (name, bound, num(c["median"]), num(c["p90"]), c["n"])
              for name, c in report.get("subagents", {}).items() if c["p90"] >= CHEAP_SUBAGENT]
     if costs:
         out.append("subagent, 5h: " + ", ".join(costs))

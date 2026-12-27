@@ -124,7 +124,7 @@ Converting units to percent: estimate `k` (% per unit) from past hours on this m
 
 A span begins with an hour of local usage and ends with the hour in which the percentage has risen by 1 point (5h) or 5 (7d). Claude Code gives whole percents: measured by the hour, the 7d size depended on the pace, up to threefold.
 
-Only spans whose readings all name the present tier count towards `k` (`limit_tier`, a reading without one is of the tier named last). An idle session can log its old percentages under the new name, so a reading known from another tier is ignored. Hours before the first name could be of any tier and are left out, so the measurement starts over once when a machine begins to log names. With fewer than five spans `k` is `DEFAULT_K`, `k_guessed` is true, and `k_spans` says how many there are.
+Only spans whose readings all name the present tier count towards `k` (`limit_tier`, a reading without one is of the tier named last). An idle session can log its old percentages under the new name, so a reading known from another tier is ignored. Hours before the first name could be of any tier and are left out, so the measurement starts over once when a machine begins to log names. With fewer than five spans `k` is a guess, `k_guessed` is true, and `k_spans` says how many there are. The guess is the rate over the last 8 days, whatever the tier, or twice as many until there are five spans: reading a whole year took 13 s and 2 GB. `DEFAULT_K`, which can be far off, only if the whole history has too few. No size and no `>=` rest on a guess.
 
 ## Changes
 
@@ -151,7 +151,7 @@ Installed by `claude-code-web-environment-setup`, which sets `CLAUDE_USAGE_PROBE
 - Tested 2026-12-22: the status line never runs there, transcripts, hook input and `get_session` carry no percentages, and `claude --print /usage` shows only the session's cost
 - A nested `claude --print` does report both windows, in its `rate_limit_event`. `claude-usage` makes that call (about 700 Haiku tokens) when its last `pct` line is 10 min old; a session that never asks spends nothing
 - The first check has a 7d burn rate but none for 5h; a second one 10 min later has both
-- A fresh VM can't calibrate `k`, so it uses `DEFAULT_K`, measured on a Mac
+- A fresh VM can't calibrate `k` and has no history, so it uses `DEFAULT_K`, measured on a Mac
 - No percentages at all gives `unknown`, not `go`
 
 ## Later

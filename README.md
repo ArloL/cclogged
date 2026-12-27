@@ -9,16 +9,16 @@ $ cclogged
 subagent, 5h: opus >=1.2pt, p90 2.4pt (n=39)
 ```
 
-- `~40M units`: what is left, in a unit that is the same for every account and tier, so that two can be compared: one input token of Opus 5.6, other tokens and models by their list price. An estimate; missing until the rate is measured
+- `~40M units`: what is left, in a unit that is the same for every account and tier, so that two can be compared: one input token of Opus 5.6, other tokens and models by their list price. An estimate, too small if much is used elsewhere, such as in the cloud or on claude.ai; missing until the rate is measured
 - `0.5%/h uses it up`: the pace that would use up what is left just by the reset
 - `%/h (10m)`: the pace over the last 10 minutes
 - `-> 134%`: where that pace leads by the reset. Over 100% means the week gets used up, not that nothing is left
 - `~ … + …`: who used the last 60 minutes. **This session** includes its subagents, **others here** are other sessions on this machine and account, **elsewhere** is the rest, such as other machines, cloud sessions and claude.ai
-- `>=1.2pt, p90 2.4pt`: what one subagent used, in points (1% of the limit): the median, and what 1 in 10 exceeded. Models under half a point are left out
+- `>=1.2pt, p90 2.4pt`: what one subagent used, in points (1% of the limit): the median, and what 1 in 10 exceeded. Models under half a point are left out. `~` instead of `>=`: a guess, see below
 
 `--json` has more, such as who used the 7-day limit and `units_per_point`, what one percent is worth.
 
-The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. A percent is worth more in a larger tier, so the measurement begins anew when the account's tier changes. Until five spans are measured, each a rise of 1% of the 5 hours or 5% of the 7 days, the report says so instead of a size. The cost covers the last 8 days and needs five subagents of a model.
+The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. A percent is worth more in a larger tier, so the measurement begins anew when the account's tier changes. Until five spans are measured, each a rise of 1% of the 5 hours or 5% of the 7 days, the report says so instead of a size, and guesses the shares and costs from the rate in earlier tiers, or a built-in one without that. The cost covers the last 8 days and needs five subagents of a model.
 
 ## Install
 
