@@ -373,7 +373,7 @@ def limit_tier():
         with open(os.path.join(base, ".claude.json")) as f:
             account = json.load(f)["oauthAccount"]
         names = [account.get(k) for k in ("organizationRateLimitTier", "userRateLimitTier", "seatTier")]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except Exception:  # the reading counts more than its tier
         return None
     return "/".join(dict.fromkeys(n for n in names if n and isinstance(n, str))) or None
 

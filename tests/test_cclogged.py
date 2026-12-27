@@ -256,12 +256,12 @@ class PctTests(Base):
         self.assertEqual(self.lines()[0]["limit_tier"], "home")
 
     def test_logs_without_a_readable_tier(self):
-        for text in ("{", "[]", "{}", '{"oauthAccount":null}', '{"oauthAccount":{"seatTier":5}}'):
+        for text in ("{", "[]", "{}", '{"oauthAccount":null}', '{"oauthAccount":{"seatTier":5}}', "[" * 200000):
             shutil.rmtree(self.dir, ignore_errors=True)
             self.account(text)
             self.render(SAMPLE)
-            self.assertEqual([l["h5"] for l in self.lines()], [23.5], text)
-            self.assertNotIn("limit_tier", self.lines()[0], text)
+            self.assertEqual([l["h5"] for l in self.lines()], [23.5], text[:50])
+            self.assertNotIn("limit_tier", self.lines()[0], text[:50])
 
     def test_absent_rate_limits(self):
         self.render(self.sample_with(lambda d: d.pop("rate_limits")))
