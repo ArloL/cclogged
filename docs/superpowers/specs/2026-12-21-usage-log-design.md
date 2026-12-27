@@ -59,6 +59,7 @@ Written when 5h%, 7d% or a reset time differs from the last `pct` line written o
 |---|---|
 | `h5`, `h5_resets` | `rate_limits.five_hour.used_percentage`, `.resets_at` |
 | `d7`, `d7_resets` | `rate_limits.seven_day.used_percentage`, `.resets_at` |
+| `limit_tier` | the account's tier: `organizationRateLimitTier`, `userRateLimitTier` and `seatTier` under `oauthAccount` in Claude Code's `.claude.json`, each name once, joined by `/`. Absent in older lines and where Claude Code names none |
 | `session` | `session_id` of the rendering session |
 
 ### `turn` (from `Stop` and `SubagentStop` hooks)
