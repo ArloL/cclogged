@@ -21,6 +21,7 @@ import glob
 import gzip
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -41,10 +42,23 @@ LABELS = {"h5": "5h", "d7": "7d"}
 # A 7d % this many points lower can be a reset used early
 EARLY_RESET_DROP = 10
 
-# Units: tokens weighted by list price relative to Opus input tokens
-MODEL_WEIGHT = [("opus", 1.0), ("sonnet", 0.6), ("haiku", 0.2)]
-TOKEN_WEIGHT = {"in": 1, "out": 5, "cache_read": 0.1, "cache_w5m": 1.25, "cache_w1h": 2}
-# % per unit until a machine has its own history (a cloud VM never does); measured on a Mac, 2026-12-22
+# Units: tokens weighted by list price relative to Opus 5.6 input tokens, the first pattern found in the model's name:
+# (pattern, input, cache read relative to input). Older versions first, so that a new one counts like the latest known.
+# https://platform.claude.com/docs/en/about-claude/pricing, 2026-12-27
+MODEL_WEIGHT = [
+    (r"fable-5(?!-\d\b)", 2.5, 0.1), (r"fable-5-1\b", 2.5, 0.025), (r"fable", 2, 0.025),
+    (r"opus-(4|5(?!-\d\b))", 1.25, 0.1), (r"opus", 1, 0.05),
+    (r"sonnet-4", 0.75, 0.1), (r"sonnet-5(?!-\d\b)", 0.5, 0.1), (r"sonnet", 0.5, 0.05),
+    (r"haiku-4", 0.25, 0.1), (r"haiku", 0.025, 0.1),
+    (r"", 1, 0.05),
+]
+# Haiku 5.5 costs more for calls with longer prompts, cache included
+LONG_PROMPT, LONG_PROMPT_WEIGHT = 100_000, 5
+FAMILIES = ("fable", "opus", "sonnet", "haiku")
+# Relative to the model's input tokens
+TOKEN_WEIGHT = {"in": 1, "out": 5, "cache_w5m": 1.25, "cache_w1h": 2}
+# % per unit until a machine has its own history (a cloud VM never does). A rough guess, as it depends on the tier;
+# measured on a Mac, 2026-12-22, with slightly different weights
 DEFAULT_K = {"h5": 7e-6, "d7": 8.7e-7}
 # Subagents of a model needed to say what one costs
 MIN_SUBAGENTS = 5
@@ -625,8 +639,13 @@ def probe_if_stale(records, t_now, session):
 
 def units(turn):
     model = turn.get("model") or ""
-    weight = next((w for name, w in MODEL_WEIGHT if name in model), 1.0)
-    return weight * sum(turn.get(k, 0) * w for k, w in TOKEN_WEIGHT.items())
+    pattern, weight, cache_read = next(m for m in MODEL_WEIGHT if re.search(m[0], model))
+    if pattern == "haiku":
+        # A turn only has totals, so this goes by its average call
+        prompt = sum(turn.get(k, 0) for k in ("in", "cache_read", "cache_w5m", "cache_w1h"))
+        if prompt > LONG_PROMPT * turn.get("api_calls", 1):
+            weight *= LONG_PROMPT_WEIGHT
+    return weight * (turn.get("cache_read", 0) * cache_read + sum(turn.get(k, 0) * w for k, w in TOKEN_WEIGHT.items()))
 
 
 def r2(x):
@@ -760,7 +779,7 @@ def subagent_costs(turns, k):
     """{model: how many ran, median and 90th percentile of what one used, in points of 5h}."""
     used = {}
     for tr in turns:
-        name = next((name for name, _ in MODEL_WEIGHT if name in (tr.get("model") or "")), None)
+        name = next((name for name in FAMILIES if name in (tr.get("model") or "")), None)
         if tr.get("agent") and name:
             agents = used.setdefault(name, Counter())
             agents[tr["agent"]] += units(tr) * k
