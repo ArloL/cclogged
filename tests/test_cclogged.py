@@ -231,6 +231,38 @@ class PctTests(Base):
         self.quiet(["pct"], open(SAMPLE).read(), dict(self.env, CLAUDE_USAGE_NOW=str(NOW + 600)))
         self.assertEqual(len(self.lines()), 2, "heartbeat after 10 min")
 
+    def account(self, text, path=".claude.json"):
+        with open(os.path.join(self.t, path), "w") as f:
+            f.write(text)
+
+    def test_names_the_tier(self):
+        self.account(json.dumps({"oauthAccount": {"organizationRateLimitTier": "org", "userRateLimitTier": "user",
+                                                  "seatTier": "seat", "emailAddress": "a@example.com"}}))
+        self.render(SAMPLE)
+        self.assertEqual(self.lines()[0]["limit_tier"], "org/user/seat")
+        self.assertNotIn("example", json.dumps(self.lines()))
+
+    def test_names_each_part_of_the_tier_once(self):
+        self.account(json.dumps({"oauthAccount": {"organizationRateLimitTier": "a", "userRateLimitTier": "a",
+                                                  "seatTier": None}}))
+        self.render(SAMPLE)
+        self.assertEqual(self.lines()[0]["limit_tier"], "a")
+
+    def test_tier_of_the_default_account(self):
+        env = dict(self.env, HOME=self.t)
+        del env["CLAUDE_CONFIG_DIR"]
+        self.account('{"oauthAccount":{"organizationRateLimitTier":"home"}}')
+        self.quiet(["pct"], open(SAMPLE).read(), env)
+        self.assertEqual(self.lines()[0]["limit_tier"], "home")
+
+    def test_logs_without_a_readable_tier(self):
+        for text in ("{", "[]", "{}", '{"oauthAccount":null}', '{"oauthAccount":{"seatTier":5}}'):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            self.account(text)
+            self.render(SAMPLE)
+            self.assertEqual([l["h5"] for l in self.lines()], [23.5], text)
+            self.assertNotIn("limit_tier", self.lines()[0], text)
+
     def test_absent_rate_limits(self):
         self.render(self.sample_with(lambda d: d.pop("rate_limits")))
         self.assertEqual(self.lines(), [])
