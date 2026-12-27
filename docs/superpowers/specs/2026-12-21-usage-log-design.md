@@ -109,6 +109,7 @@ Reports:
 - Own share of the percentage movement, "this machine" (its other sessions on the account) and "elsewhere" as the rest: other machines, cloud sessions, claude.ai, and turns still running in other sessions here
 - 5h: the pace of the last 10 minutes too, which shows whether a burst goes on
 - 7d: the percentage at the reset, both at the last 24 hours' pace and at the average since the reset, as one busy day moves the first a lot. The second only after a day
+- What is left in units (`units_left`), and what one point is worth (`units_per_point`), so that accounts of different tiers can be compared. Only from a measured `k`. Limits may weigh tokens otherwise than prices do, and use elsewhere makes the size too small
 - What one subagent used, per model: median and 90th percentile over 8 days, from five subagents on
 
 ### Why no verdict

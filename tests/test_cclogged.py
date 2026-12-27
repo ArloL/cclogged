@@ -379,7 +379,7 @@ class ReportTests(ReportBase):
     def test_text(self):
         self.split()
         self.assertEqual(self.text(), [
-            "5h 22% used, 78% left, resets in 3h00m (21:06) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
+            "5h 22% used, 78% left (~0.08M units), resets in 3h00m (21:06) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
             "7d 20% used, 80% left, resets in 5d0h (Fri 18:06), 0.7%/h uses it up | 0.4%/h (since reset) -> 70%",
             "measured 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses"])
 
@@ -673,6 +673,27 @@ class TierTests(ReportBase):
         self.history(["big"] * 7)
         self.assertIn("measured 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses",
                       self.run_cli([]).stdout.splitlines())
+
+
+class SizeTests(ReportBase):
+    def test_units_per_point_and_left(self):
+        self.history()
+        h5 = self.report()["windows"]["h5"]
+        self.assertEqual([h5["points_left"], h5["units_per_point"], h5["units_left"]], [84, 1000, 84000])
+
+    def test_no_size_from_a_guessed_rate(self):
+        self.history()
+        self.assertFalse({"units_per_point", "units_left"} & set(self.report()["windows"]["d7"]))
+
+    def test_text(self):
+        for tokens, size in ((1000, "0.08M"), (100000, "8.4M"), (1000000, "84M")):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            self.history()
+            for h in range(6):
+                self.turn(1797789600 - 6 * H + h * H + 1800 - NOW, "other", "claude-opus-5-5", tokens - 1000, 0)
+            h5, d7 = self.run_cli([]).stdout.splitlines()[:2]
+            self.assertIn(f"16% used, 84% left (~{size} units), resets in", h5)
+            self.assertIn("20% used, 80% left, resets in", d7)
 
 
 class CommandTests(Base):
