@@ -17,7 +17,7 @@ subagent, 5h: opus >=1.2pt, p90 2.4pt (n=39)
 
 `--json` has more, such as who used the 7-day limit.
 
-The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. The cost covers the last 8 days and needs five subagents of a model.
+The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. A percent is worth more in a larger tier, so the measurement begins anew when the account's tier changes. Until it has five hours in which the percentage rose, an extra line says that the rate is a guess. The cost covers the last 8 days and needs five subagents of a model.
 
 ## Install
 

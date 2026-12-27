@@ -121,6 +121,8 @@ Until 2026-12-25 it said `go`, `slow down` or `wait until <time>`, against a cap
 
 Converting units to percent: estimate `k` (% per unit) from past hours on this machine as a lower envelope (hours where local usage explains the most movement), since other machines and claude.ai only add movement. The shares and the cost of a subagent are therefore rather too low: on 2026-12-24 the rate was 2.9 points per million units, and about 4 with the cloud sessions' records counted.
 
+Only hours whose readings all name the present tier count towards `k` (`limit_tier`, a reading without one is of the tier named last). Hours before the first name could be of any tier and are left out, so the measurement starts over once when a machine begins to log names. With fewer than five hours `k` is `DEFAULT_K`, `k_guessed` is true, and `k_hours` says how many there are.
+
 ## Changes
 
 - `config/claude/statusline-command.sh`: append `pct` lines on change; keep writing `statusline-latest.json`

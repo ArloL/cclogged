@@ -307,19 +307,20 @@ class ReportBase(Base):
         with open(f"{self.dir}/2026-12-20.jsonl", "a") as f:
             f.write(json.dumps(obj) + "\n")
 
-    def pct(self, off, h5, h5r, d7, d7r):
-        self.write({"v": 1, "kind": "pct", "ts": iso(NOW + off), "machine": "testmac",
-                    "h5": h5, "h5_resets": h5r, "d7": d7, "d7_resets": d7r})
+    def pct(self, off, h5, h5r, d7, d7r, tier=None):
+        self.write(dict({"v": 1, "kind": "pct", "ts": iso(NOW + off), "machine": "testmac",
+                         "h5": h5, "h5_resets": h5r, "d7": d7, "d7_resets": d7r},
+                        **({"limit_tier": tier} if tier else {})))
 
     def turn(self, off, session, model, tin, tout, t0_off=None):
         self.write({"v": 1, "kind": "turn", "ts": iso(NOW + off), "machine": "testmac", "session": session,
                     "model": model, "in": tin, "out": tout, "t0": iso(NOW + (off if t0_off is None else t0_off))})
 
-    def history(self):
+    def history(self, tiers=(None,) * 7):
         """Six whole hours calibrating k to 0.001 % per unit; h5 at 16 at 18:00Z, reset in 3h."""
         start = 1797789600 - 6 * H
         for h in range(7):
-            self.pct(start + h * H - NOW, 10 + h, NOW + 3 * H, 20, NOW + 5 * D)
+            self.pct(start + h * H - NOW, 10 + h, NOW + 3 * H, 20, NOW + 5 * D, tiers[h])
         for h in range(6):
             self.turn(start + h * H + 1800 - NOW, "other", "claude-opus-5-5", 1000, 0)
 
@@ -379,7 +380,8 @@ class ReportTests(ReportBase):
         self.split()
         self.assertEqual(self.text(), [
             "5h 22% used, 78% left, resets in 3h00m (21:06) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
-            "7d 20% used, 80% left, resets in 5d0h (Fri 18:06), 0.7%/h uses it up | 0.4%/h (since reset) -> 70%"])
+            "7d 20% used, 80% left, resets in 5d0h (Fri 18:06), 0.7%/h uses it up | 0.4%/h (since reset) -> 70%",
+            "measured 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses"])
 
     def test_advice_keeps_the_numbers(self):
         self.split()
@@ -405,19 +407,19 @@ class ReportTests(ReportBase):
 
     def test_7d_text_shows_both_paces(self):
         self.busy_day()
-        self.assertEqual(self.text()[-1],
+        self.assertEqual(self.text()[1],
                          "7d 32% used, 68% left, resets in 4d0h (Thu 18:06), 0.7%/h uses it up | 0.5%/h (24h) -> 80%, 0.4%/h (since reset) -> 75%")
 
     def test_pace_that_uses_up_the_week(self):
         self.pct(0, 8, NOW + 4 * H, 38, NOW + 62 * H)
         w = self.report()["windows"]
         self.assertEqual([w["d7"]["burn_to_use_up"], "burn_to_use_up" in w["h5"]], [1, False])
-        self.assertIn("62% left, resets in 2d14h (Wed 08:06), 1%/h uses it up |", self.text()[-1])
+        self.assertIn("62% left, resets in 2d14h (Wed 08:06), 1%/h uses it up |", self.text()[1])
 
     def test_no_pace_for_a_used_up_week(self):
         self.pct(0, 8, NOW + 4 * H, 100, NOW + 62 * H)
         self.assertNotIn("burn_to_use_up", self.report()["windows"]["d7"])
-        self.assertIn("100% used, 0% left, resets in", self.text()[-1])
+        self.assertIn("100% used, 0% left, resets in", self.text()[1])
 
     def test_no_pace_in_the_last_hour(self):
         self.pct(0, 8, NOW + 4 * H, 38, NOW + H / 2)
@@ -432,7 +434,7 @@ class ReportTests(ReportBase):
         self.pct(0, 7, NOW + 4 * H, 6, NOW + 7 * D - 2 * H)
         d7 = self.report()["windows"]["d7"]
         self.assertEqual([d7["burn_since_reset"], "projected_since_reset" in d7], [3, False])
-        self.assertNotIn("->", self.text()[-1])
+        self.assertNotIn("->", self.text()[1])
 
     def agent(self, name, model, tokens, off=-2 * H):
         self.write({"v": 1, "kind": "turn", "ts": iso(NOW + off), "t0": iso(NOW + off), "machine": "testmac",
@@ -613,6 +615,64 @@ class ReportTests(ReportBase):
         p = self.run_cli(["--session", "s1"], env=dict(self.env, TZ="UTC"))
         self.assertIn("5h 22% used, 78% left, resets in 8h00m (02:06)", p.stdout)
 
+
+
+class TierTests(ReportBase):
+    def h5(self):
+        h5 = self.report()["windows"]["h5"]
+        return h5["k"], h5["k_hours"], h5.get("k_guessed", False)
+
+    def test_measures_the_present_tier(self):
+        self.history(["big"] * 7)
+        self.assertEqual(self.h5(), (0.001, 6, False))
+        self.assertEqual(self.report()["limit_tier"], "big")
+
+    def test_logs_without_tiers_measure_as_before(self):
+        self.history()
+        self.assertEqual(self.h5(), (0.001, 6, False))
+        self.assertNotIn("limit_tier", self.report())
+
+    def test_begins_anew_in_another_tier(self):
+        self.history(["big"] * 4 + ["small"] * 3)
+        self.assertEqual(self.h5(), (7e-6, 2, True))
+        self.assertEqual(self.report()["limit_tier"], "small")
+
+    def test_hours_before_the_first_name_do_not_count(self):
+        self.history([None] * 4 + ["big"] * 3)
+        self.assertEqual(self.h5(), (7e-6, 2, True))
+
+    def test_a_reading_without_a_name_is_of_the_last_one(self):
+        self.history(["big", None, "big", "big", None, "big", None])
+        self.assertEqual(self.h5(), (0.001, 6, False))
+
+    def test_hours_of_an_earlier_stay_in_the_tier_count(self):
+        self.history(["big"] * 7)
+        self.pct(-180, 16, NOW + 3 * H, 20, NOW + 5 * D, "small")
+        self.pct(-60, 16, NOW + 3 * H, 20, NOW + 5 * D, "big")
+        self.assertEqual(self.h5(), (0.001, 6, False))
+
+    def test_an_hour_with_another_tier_in_between_does_not_count(self):
+        self.history(["big"] * 7)
+        self.write({"v": 1, "kind": "pct", "ts": iso(1797789600 - 9000), "h5": 13, "h5_resets": NOW + 3 * H,
+                    "d7": 20, "d7_resets": NOW + 5 * D, "limit_tier": "small"})
+        self.assertEqual(self.h5(), (0.001, 5, False))
+
+    def test_lower_percentage_in_a_larger_tier_is_not_stale(self):
+        self.pct(-2 * H, 80, NOW + 3 * H, 60, NOW + 5 * D, "small")
+        self.pct(-H, 20, NOW + 3 * H, 12, NOW + 5 * D, "big")
+        self.pct(0, 22, NOW + 3 * H, 13, NOW + 5 * D, "big")
+        w = self.report()["windows"]
+        self.assertEqual([w["h5"]["pct"], w["h5"]["burn_60m"], w["d7"]["pct"]], [22, 2, 13])
+
+    def test_text_says_when_the_rate_is_a_guess(self):
+        self.history(["big"] * 4 + ["small"] * 3)
+        self.assertIn("measured 5h 2, 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses",
+                      self.run_cli([]).stdout.splitlines())
+
+    def test_text_names_only_the_window_that_is_a_guess(self):
+        self.history(["big"] * 7)
+        self.assertIn("measured 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses",
+                      self.run_cli([]).stdout.splitlines())
 
 
 class CommandTests(Base):
