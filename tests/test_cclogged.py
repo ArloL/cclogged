@@ -452,7 +452,34 @@ class ReportTests(ReportBase):
             self.agent(f"o{i}", "claude-opus-5-5", 100000)
             self.agent(f"h{i}", "claude-haiku-5-5", 100000)
         r = self.report()["subagents"]
-        self.assertEqual([r["opus"]["median"], r["haiku"]["median"]], [0.7, 0.14])
+        self.assertEqual([r["opus"]["median"], r["haiku"]["median"]], [0.7, 0.02])
+
+    def cost(self, model, **tokens):
+        """Of a subagent, relative to one of 1M Opus input tokens."""
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
+        for i in range(5):
+            self.write(dict({"v": 1, "kind": "turn", "ts": iso(NOW - 2 * H), "session": "other", "agent": f"a{i}",
+                             "model": model}, **tokens))
+        (cost,) = self.report()["subagents"].values()
+        return round(cost["median"] / 7, 2)
+
+    def test_weighs_input_by_model(self):
+        for model, weight in {"claude-fable-5": 2.5, "claude-fable-5-2": 2, "claude-opus-4-8": 1.25,
+                              "claude-opus-5": 1.25, "claude-opus-5-20260101": 1.25, "claude-opus-5-6": 1,
+                              "claude-opus-6": 1, "claude-sonnet-4-6": 0.75, "claude-sonnet-5": 0.5,
+                              "claude-sonnet-5-6": 0.5, "claude-haiku-4-5-20251001": 0.25}.items():
+            self.assertEqual(self.cost(model, **{"in": 1000000}), weight, model)
+
+    def test_weighs_cache_reads_by_model(self):
+        for model, weight in {"claude-fable-5-1": 0.63, "claude-fable-5-2": 0.5, "claude-opus-5": 1.25,
+                              "claude-opus-5-5": 0.5, "claude-opus-5-6": 0.5, "claude-sonnet-5": 0.5,
+                              "claude-sonnet-5-6": 0.25}.items():
+            self.assertAlmostEqual(self.cost(model, cache_read=10000000), weight, delta=0.01, msg=model)
+
+    def test_haiku_costs_more_for_long_prompts(self):
+        self.assertAlmostEqual(self.cost("claude-haiku-5-5", **{"in": 10000000, "api_calls": 100}), 0.25, delta=0.01)
+        self.assertAlmostEqual(self.cost("claude-haiku-5-5", **{"in": 10000000, "api_calls": 99}), 1.25, delta=0.01)
 
     def test_text_leaves_out_cheap_subagents(self):
         self.pct(0, 22, NOW + 4 * H, 20, NOW + 5 * D)
