@@ -360,7 +360,7 @@ class ReportTests(ReportBase):
         self.pct(0, 9, NOW + 4 * H, 20, NOW + 5 * D)
         h5 = self.report()["windows"]["h5"]
         self.assertEqual(["burn_10m" in h5, "burn_60m" in h5], [False, False])
-        self.assertEqual(self.text()[0], "5h 9% used, 91% left, resets in 4h00m (22:06)")
+        self.assertEqual(self.text()[0], "5h 9% used, 91% left (size not measured yet, 0 of 5), resets in 4h00m (22:06)")
 
     def test_no_reading_since_the_reset(self):
         self.pct(-600, 50, NOW - 60, 20, NOW + 5 * D)
@@ -380,8 +380,7 @@ class ReportTests(ReportBase):
         self.split()
         self.assertEqual(self.text(), [
             "5h 22% used, 78% left (~0.08M units), resets in 3h00m (21:06) | 6%/h (10m), 6%/h (60m) ~ 2 this session + 3 others here + 1 elsewhere",
-            "7d 20% used, 80% left, resets in 5d0h (Fri 18:06), 0.7%/h uses it up | 0.4%/h (since reset) -> 70%",
-            "measured 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses"])
+            "7d 20% used, 80% left (size not measured yet, 0 of 5), resets in 5d0h (Fri 18:06), 0.7%/h uses it up | 0.4%/h (since reset) -> 70%"])
 
     def test_advice_keeps_the_numbers(self):
         self.split()
@@ -408,18 +407,18 @@ class ReportTests(ReportBase):
     def test_7d_text_shows_both_paces(self):
         self.busy_day()
         self.assertEqual(self.text()[1],
-                         "7d 32% used, 68% left, resets in 4d0h (Thu 18:06), 0.7%/h uses it up | 0.5%/h (24h) -> 80%, 0.4%/h (since reset) -> 75%")
+                         "7d 32% used, 68% left (size not measured yet, 0 of 5), resets in 4d0h (Thu 18:06), 0.7%/h uses it up | 0.5%/h (24h) -> 80%, 0.4%/h (since reset) -> 75%")
 
     def test_pace_that_uses_up_the_week(self):
         self.pct(0, 8, NOW + 4 * H, 38, NOW + 62 * H)
         w = self.report()["windows"]
         self.assertEqual([w["d7"]["burn_to_use_up"], "burn_to_use_up" in w["h5"]], [1, False])
-        self.assertIn("62% left, resets in 2d14h (Wed 08:06), 1%/h uses it up |", self.text()[1])
+        self.assertIn("62% left (size not measured yet, 0 of 5), resets in 2d14h (Wed 08:06), 1%/h uses it up |", self.text()[1])
 
     def test_no_pace_for_a_used_up_week(self):
         self.pct(0, 8, NOW + 4 * H, 100, NOW + 62 * H)
         self.assertNotIn("burn_to_use_up", self.report()["windows"]["d7"])
-        self.assertIn("100% used, 0% left, resets in", self.text()[1])
+        self.assertIn("100% used, 0% left (size not measured yet, 0 of 5), resets in", self.text()[1])
 
     def test_no_pace_in_the_last_hour(self):
         self.pct(0, 8, NOW + 4 * H, 38, NOW + H / 2)
@@ -467,7 +466,7 @@ class ReportTests(ReportBase):
         return round(cost["median"] / 7, 2)
 
     def test_weighs_input_by_model(self):
-        for model, weight in {"claude-fable-5": 2.5, "claude-fable-5-2": 2, "claude-opus-4-8": 1.25,
+        for model, weight in {"claude-fable-5": 2.5, "claude-fable-5-2": 2, "claude-mythos-5-2": 2, "claude-opus-4-8": 1.25,
                               "claude-opus-5": 1.25, "claude-opus-5-20260101": 1.25, "claude-opus-5-6": 1,
                               "claude-opus-6": 1, "claude-sonnet-4-6": 0.75, "claude-sonnet-5": 0.5,
                               "claude-sonnet-5-6": 0.5, "claude-haiku-4-5-20251001": 0.25}.items():
@@ -613,14 +612,14 @@ class ReportTests(ReportBase):
     def test_text_shows_no_weekday_within_a_day(self):
         self.pct(0, 22, NOW + 8 * H, 20, NOW + 5 * D)
         p = self.run_cli(["--session", "s1"], env=dict(self.env, TZ="UTC"))
-        self.assertIn("5h 22% used, 78% left, resets in 8h00m (02:06)", p.stdout)
+        self.assertIn("5h 22% used, 78% left (size not measured yet, 0 of 5), resets in 8h00m (02:06)", p.stdout)
 
 
 
 class TierTests(ReportBase):
     def h5(self):
         h5 = self.report()["windows"]["h5"]
-        return h5["k"], h5["k_hours"], h5.get("k_guessed", False)
+        return h5["k"], h5["k_spans"], h5.get("k_guessed", False)
 
     def test_measures_the_present_tier(self):
         self.history(["big"] * 7)
@@ -653,7 +652,7 @@ class TierTests(ReportBase):
 
     def test_an_hour_with_another_tier_in_between_does_not_count(self):
         self.history(["big"] * 7)
-        self.write({"v": 1, "kind": "pct", "ts": iso(1797789600 - 9000), "h5": 13, "h5_resets": NOW + 3 * H,
+        self.write({"v": 1, "kind": "pct", "ts": iso(1797789600 - 9000), "h5": 13.5, "h5_resets": NOW + 3 * H,
                     "d7": 20, "d7_resets": NOW + 5 * D, "limit_tier": "small"})
         self.assertEqual(self.h5(), (0.001, 5, False))
 
@@ -666,13 +665,50 @@ class TierTests(ReportBase):
 
     def test_text_says_when_the_rate_is_a_guess(self):
         self.history(["big"] * 4 + ["small"] * 3)
-        self.assertIn("measured 5h 2, 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses",
-                      self.run_cli([]).stdout.splitlines())
+        lines = self.run_cli([]).stdout.splitlines()
+        self.assertIn("84% left (size not measured yet, 2 of 5), resets", lines[0])
+        self.assertIn("shares and costs are guesses until the 5h size is measured", lines)
 
-    def test_text_names_only_the_window_that_is_a_guess(self):
+    def test_text_trusts_shares_and_costs_without_a_7d_size(self):
         self.history(["big"] * 7)
-        self.assertIn("measured 7d 0 of 5 hours needed in this tier: until then shares and costs are guesses",
-                      self.run_cli([]).stdout.splitlines())
+        text = self.run_cli([]).stdout
+        self.assertIn("80% left (size not measured yet, 0 of 5), resets", text)
+        self.assertNotIn("guesses", text)
+
+    def test_old_percentage_under_the_new_name_is_stale(self):
+        """The name is read when a line is written, the percentage can be from an idle session's last answer."""
+        r5, r7 = NOW + 3 * H, NOW + 5 * D
+        self.pct(-3 * H, 78, r5, 59, r7, "small")
+        self.pct(-2 * H, 80, r5, 60, r7, "small")
+        self.pct(-7000, 80, r5, 60, r7, "big")  # first line with the name
+        self.pct(-H, 20, r5, 12, r7, "big")
+        self.pct(-600, 78, r5, 59, r7, "big")
+        self.pct(0, 21, r5, 12, r7, "big")
+        w = self.report()["windows"]
+        self.assertEqual([w["h5"]["pct"], w["h5"]["burn_60m"], w["d7"]["pct"]], [21, 1, 12])
+
+    def test_first_name_counts_at_an_unchanged_percentage(self):
+        r5, r7, start = NOW + 3 * H, NOW + 5 * D, 1797789600 - 6 * H - NOW
+        self.history(["big"] * 7)
+        self.pct(start - 60, 10, r5, 20, r7)
+        path = f"{self.dir}/2026-12-20.jsonl"
+        lines = open(path).read().splitlines(True)
+        open(path, "w").write(lines[-1] + "".join(lines[:-1]))
+        self.assertEqual(self.h5(), (0.001, 6, False))
+
+    def test_7d_span_ends_at_an_early_reset(self):
+        """Used early, a reset keeps its time: the rise after it is not the rest of the one before."""
+        start = -10 * H - NOW % H
+        for h, d7 in enumerate([50, 54, 0, 5, 10, 15, 20, 25]):
+            self.pct(start + h * H, 1, NOW + (h > 1) * H, d7, NOW + 5 * D)
+            self.turn(start + h * H + 1800, "other", "claude-opus-5-5", 5000, 0)
+        self.assertEqual(self.report()["windows"]["d7"]["units_per_point"], 1000)
+
+    def test_damaged_lines_do_not_stop_the_report(self):
+        self.history()
+        self.pct(-60, 16, NOW + 3 * H, 20, NOW + 5 * D, ["a"])
+        self.write({"v": 1, "kind": "turn", "ts": iso(NOW - 60), "model": "claude-haiku-5-5", "in": 5, "api_calls": None})
+        self.assertEqual(self.h5(), (0.001, 6, False))
 
 
 class SizeTests(ReportBase):
@@ -693,7 +729,18 @@ class SizeTests(ReportBase):
                 self.turn(1797789600 - 6 * H + h * H + 1800 - NOW, "other", "claude-opus-5-5", tokens - 1000, 0)
             h5, d7 = self.run_cli([]).stdout.splitlines()[:2]
             self.assertIn(f"16% used, 84% left (~{size} units), resets in", h5)
-            self.assertIn("20% used, 80% left, resets in", d7)
+            self.assertIn("20% used, 80% left (size not measured yet, 0 of 5), resets in", d7)
+
+    def test_7d_size_does_not_depend_on_the_pace(self):
+        for pace in (0.3, 0.5, 1.1):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            hours = min(150, int(99 / pace))
+            for h in range(hours + 1):
+                off = (h - hours) * H - NOW % H
+                self.pct(off, 1, NOW + 3 * H, round(h * pace), NOW + D // 2)
+                if h < hours:
+                    self.turn(off + 1800, "other", "claude-opus-5-5", int(pace * 2500000), 0)
+            self.assertAlmostEqual(self.report()["windows"]["d7"]["units_per_point"], 2500000, delta=300000, msg=pace)
 
 
 class CommandTests(Base):
