@@ -4,18 +4,19 @@ Logs what Claude Code uses of an account's 5-hour and 7-day limits, and tells ag
 
 ```
 $ cclogged
-5h 15% used, 85% left, resets in 2h39m (01:40) | 9.1%/h (10m), 7%/h (60m) ~ 1.7 this session + 1.1 others here + 4.2 elsewhere
-7d 71% used, 29% left, resets in 2d7h (Sun 07:00), 0.5%/h uses it up | 1.1%/h (24h) -> 134%, 0.6%/h (since reset) -> 106%
+5h 15% used, 85% left (~40M units), resets in 2h39m (01:40) | 9.1%/h (10m), 7%/h (60m) ~ 1.7 this session + 1.1 others here + 4.2 elsewhere
+7d 71% used, 29% left (~80M units), resets in 2d7h (Sun 07:00), 0.5%/h uses it up | 1.1%/h (24h) -> 134%, 0.6%/h (since reset) -> 106%
 subagent, 5h: opus >=1.2pt, p90 2.4pt (n=39)
 ```
 
+- `~40M units`: what is left, in a unit that is the same for every account and tier, so that two can be compared: one input token of Opus 5.6, other tokens and models by their list price. An estimate; missing until the rate is measured
 - `0.5%/h uses it up`: the pace that would use up what is left just by the reset
 - `%/h (10m)`: the pace over the last 10 minutes
 - `-> 134%`: where that pace leads by the reset. Over 100% means the week gets used up, not that nothing is left
 - `~ … + …`: who used the last 60 minutes. **This session** includes its subagents, **others here** are other sessions on this machine and account, **elsewhere** is the rest, such as other machines, cloud sessions and claude.ai
 - `>=1.2pt, p90 2.4pt`: what one subagent used, in points (1% of the limit): the median, and what 1 in 10 exceeded. Models under half a point are left out
 
-`--json` has more, such as who used the 7-day limit.
+`--json` has more, such as who used the 7-day limit and `units_per_point`, what one percent is worth.
 
 The shares and the cost of a subagent are estimates, rather too low: tokens are converted to points at a rate measured from past hours, and use elsewhere would inflate it. A percent is worth more in a larger tier, so the measurement begins anew when the account's tier changes. Until it has five hours in which the percentage rose, an extra line says that the rate is a guess. The cost covers the last 8 days and needs five subagents of a model.
 

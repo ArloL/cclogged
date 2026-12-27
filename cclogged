@@ -782,6 +782,9 @@ def window(key, rkey, pcts, turns, t_now, session):
         **{name: r2(x) for name, x in paces.items()}, "self_per_h": r2(own), "machine_per_h": r2(others),
         "elsewhere_per_h": r2(max(rate - own - others, 0)) if rate is not None else None, "k": k,
         "k_hours": k_hours, "k_guessed": None if measured else True,
+        # Comparable between accounts and tiers, unlike the percentages; not from a guess
+        "units_per_point": round(1 / measured) if measured else None,
+        "units_left": round((100 - pct) / measured) if measured else None,
     })
 
 
@@ -866,6 +869,10 @@ def format_text(report):
     def num(x):
         return ("%.1f" % x).rstrip("0").rstrip(".")
 
+    def size(units_):
+        m = units_ / 1e6
+        return "%.0fM" % m if m >= 10 else "%.1fM" % m if m >= 1 else "%.2fM" % m
+
     def paces(name, w):
         out = []
         for key, label, projected in PACES[name]:
@@ -888,6 +895,8 @@ def format_text(report):
             s = "no limit data"
         else:
             s = "%s%% used, %s%% left" % (num(w["pct"]), num(w["points_left"]))
+            if "units_left" in w:
+                s += " (~%s units)" % size(w["units_left"])
             if "resets" in w:
                 s += ", resets in " + until(w["resets"])
             if "burn_to_use_up" in w:
