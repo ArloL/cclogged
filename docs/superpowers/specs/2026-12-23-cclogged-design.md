@@ -149,6 +149,7 @@ A session can continue on a machine that has its transcript but not its read pos
 
 - The docs (read 2026-12-23) say a network secret is stored outside the VM and attached to requests to its hosts, and that those hosts need no entry in the allowed domains
 - Each account's cloud environment needs its own secret for the server's host
+- Keep the server's host IPv4-only. With an AAAA record, the cloud's proxy answered 502 to 7 of 30 new connections; two days after its removal on 2026-12-24, to 0 of 30. Likely, not proven: another run had 0 of 180 failures with the record still there. If the 502s return, IPv6 wasn't the only cause
 - A VM pauses after a few minutes without activity and may be reclaimed, so records must leave with each turn; `SessionEnd` can't be relied on
 - `Stop` holds back the turn's last message until the next hook, so a cloud session's final API call is usually missing. Accepted: one call per session
 
