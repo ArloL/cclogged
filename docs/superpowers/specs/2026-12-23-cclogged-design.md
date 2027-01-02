@@ -160,12 +160,12 @@ A session can continue on a machine that has its transcript but not its read pos
 - The probe's reset times equal a Mac's, to the second
 - A changed secret can take minutes to reach a session that is already running
 
-**Still to check:** after a VM was reclaimed and the session resumed, whether the transcript is there when `SessionStart` runs, and that read positions are gone. The marking under "Resumed elsewhere" depends on it.
+**Never observed:** a session resumed after its VM's disk was gone. Four test sessions, resumed after 14.5 hours to 9.6 days, all kept their disk ([#15](https://github.com/ArloL/cclogged/issues/15)). The marking under "Resumed elsewhere" stays as a safeguard. It assumes that the transcript is there when `SessionStart` runs; if not, the session's earlier usage is logged twice.
 
 ## Order of work
 
 1. The move: `cclogged` with the client as it is today, installed on the Macs and in the cloud. Done 2026-12-23, except a session in a newly built cloud environment
-2. The check of a reclaimed session
+2. The check of a reclaimed session. Ended 2027-01-02 without one
 3. Server with tests, deployed
 4. Client upload, on the Macs first
 5. Client download and the new split
